@@ -1876,6 +1876,40 @@ CONFIG_CIFS_XATTR=y
         else:
             self._mark("usb_cdrom_size", "applied", detail)
 
+    def apply_usb_forced_eject(self):
+        """Backports the lun.N/forced_eject attribute of the USB mass-storage
+        gadget (upstream 421c8d9a20, Linux 6.0) - not in 5.15.
+
+        Writing anything to /config/usb_gadget/<g>/functions/mass_storage.N/
+        lun.M/forced_eject clears prevent_medium_removal and detaches the
+        backing file even while the host holds a PREVENT MEDIUM REMOVAL lock.
+        Without it "echo > lun.M/file" returns EBUSY in that state and an app
+        (PhoneDrive) has to unbind and rebind the UDC to eject.
+
+        Code identical to upstream: forced_eject_store() / configfs store in
+        f_mass_storage.c, fsg_store_forced_eject() in storage_common.c. No
+        struct, Kconfig or existing symbol changes; f_mass_storage is built in
+        on GKI (CONFIG_USB_CONFIGFS_MASS_STORAGE=y), the one new GPL export is
+        used by nobody else - KMI unaffected. Independent of
+        usb_cdrom_no_size_cap.patch (applies with or without it).
+
+        Soft-fail like the CD-ROM size fix: a failure only means the attribute
+        is missing, visible in PATCH_STATUS.json.
+        """
+        logger.info("=== Applying USB mass-storage forced_eject backport ===")
+        patch_file = Path(__file__).parent / "patches" / "usb_mass_storage_forced_eject.patch"
+        ok, detail = self._apply_patch_with_dry_run(patch_file, self.work_dir / "common")
+        if not ok:
+            logger.warning(
+                f"USB forced_eject backport not applied ({detail}) - "
+                f"f_mass_storage.c / storage_common.c may have diverged from "
+                f"what this patch expects. The tree was left untouched; "
+                f"lun.N/forced_eject will be missing."
+            )
+            self._mark("usb_forced_eject", "failed", detail)
+        else:
+            self._mark("usb_forced_eject", "applied", detail)
+
     # NTSync (drivers/misc/ntsync.c) emulates Windows NT synchronization
     # primitives in-kernel - useful for Winlator/Wine. It's mainline as of
     # Linux 6.14, so this backports it via two patches from kernel_patches:
@@ -2165,6 +2199,11 @@ CONFIG_CIFS_XATTR=y
             # - CONFIG_CFS_BANDWIDTH (--cpus): adds fields to struct cfs_rq,
             #   which is embedded in struct rq, so the layout of struct rq
             #   changes - vendor scheduler modules (WALT etc.) read it directly.
+            #   struct cfs_rq has no ANDROID_KABI_RESERVE slot and task_group's
+            #   4 reserves (32 bytes) can't hold struct cfs_bandwidth (2 hrtimers),
+            #   so there is no slot trick like the pids one. Droidspaces' own
+            #   docs: about 4000 exported CRCs change on 5.15 GKI. Re-checked
+            #   2026-11-28 against android13-5.15 - stays off.
         ]
         with open(config_file, "a") as f:
             f.write("\n" + "\n".join(droidspaces_configs) + "\n")
@@ -6374,6 +6413,7 @@ CONFIG_CIFS_XATTR=y
             self.apply_ptrace_leak_fix()
             self.apply_unicode_fix()
             self.apply_usb_cdrom_size_fix()
+            self.apply_usb_forced_eject()
             if self.config.use_ntsync:
                 self.apply_ntsync_patches()
             else:
