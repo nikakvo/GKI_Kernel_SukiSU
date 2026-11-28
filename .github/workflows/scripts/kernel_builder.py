@@ -1648,50 +1648,6 @@ CONFIG_CIFS_XATTR=y
     # Kernels below 5.16 (5.10, 5.15) don't have this fix upstream, so we
     # backport it here. This is a no-op skip - not a failure - on kernels
     # that already have it natively.
-    def _fix_bbg_genheaders_path(self, common_dir: Path):
-        """Deliberately does nothing. Kept so the reason is not re-discovered.
-
-        security/baseband-guard/Makefile tries to pre-generate
-        $(objtree)/security/selinux/flask.h and av_permissions.h by
-        building scripts/selinux/genheaders with $(HOSTCC) at parse
-        time. Under build/build.sh the PATH is narrowed, the host clang
-        cannot find `ld`, and the whole thing fails noisily:
-
-            clang-14: error: unable to execute command:
-                      Executable "ld" doesn't exist!
-            make[3]: ./genheaders: No such file or directory
-            mv: bad './flask.h': No such file or directory
-
-        That noise is HARMLESS and must stay. security/selinux/Makefile
-        generates both headers itself, as a normal build rule, well
-        before any BBG object compiles - so the kernel's own authoritative
-        copies are what everything is built against.
-
-        This method used to "fix" the failure by wrapping the HOSTCC call
-        in a PATH-extended env (mirroring what BBG already does for git).
-        It worked - and that was the problem. BBG's copies then won the
-        race and landed in objtree first. flask.h and av_permissions.h
-        define the numeric SELinux class and permission IDs; a copy
-        produced by a different invocation is not guaranteed to match
-        what the rest of the kernel is compiled against.
-
-        Measured, on identical kernel source (013ca9e4), identical
-        SukiSU-Ultra (v4.2.0) and an identical SUSFS pin: the build
-        WITHOUT this fix booted on a real device; the build WITH it did
-        not. It was the only change between them that alters compiled
-        output - the other two deltas in that build were a no-op on 5.15
-        (the selinux_hide guards sit inside
-        `#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)`) and a
-        read-only verification step.
-
-        Do not re-enable this. If the log noise ever needs to go, the
-        safe direction is to stop BBG from generating at all (so the
-        kernel's rule remains the only producer), never to make BBG's
-        generation succeed.
-        """
-        self._mark("bbg_genheaders_path", "skipped",
-                   "intentionally not patched - kernel's own flask.h must win")
-
     def apply_ptrace_leak_fix(self):
         if self.config.kernel_version not in ("5.10", "5.15"):
             logger.info("Skipping ptrace leak fix - already upstream on this kernel version")
@@ -1965,7 +1921,14 @@ CONFIG_CIFS_XATTR=y
             return
         self._chdir(common_dir)
         self._run_cmd(f"wget -O- {BBG_CONFIG['setup_script']} | bash", check=False)
-        self._fix_bbg_genheaders_path(common_dir)
+        # Leave BBG's genheaders failure alone ('clang-14: ... "ld" doesn't
+        # exist', 'mv: bad ./flask.h'). That noise is harmless:
+        # security/selinux/Makefile generates flask.h / av_permissions.h
+        # itself before any BBG object compiles. A "fix" that let BBG's
+        # genheaders succeed (PATH-extended HOSTCC) made BBG's copies win
+        # the race, and that kernel did NOT boot (same source, SukiSU and
+        # SUSFS pins; the build without it booted). Never make BBG's
+        # generation succeed; if the noise must go, stop BBG generating.
         config_file = common_dir / "arch/arm64/configs/gki_defconfig"
         if config_file.exists():
             with open(config_file, "a") as f:
