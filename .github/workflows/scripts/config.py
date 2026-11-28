@@ -120,10 +120,10 @@ ANDROID_KERNEL_MAP = {
 # a hash is valid on exactly one). Branches not listed build from HEAD.
 # android13-5.15 is built, flashed and daily-driven; 6.1 / 6.6 are
 # verified to patch (incl. _recover_susfs_init_c) but not device-tested.
-DEFAULT_KSU_REF = "eeeb52ea7be8d8613b34142e956a5c08e8aa433c"
-DEFAULT_KSU_VERSION_CODE = 35100
+DEFAULT_KSU_REF = "4a1f6c52ffed44c1d57f9ba03aced7cb3eccbe98"
+DEFAULT_KSU_VERSION_CODE = 35113
 DEFAULT_SUSFS_PINS = {
-    "gki-android13-5.15": "c1d1da42b74771944207ec45aaceff9c57e84985",
+    "gki-android13-5.15": "3bd8b4511c580bd4f956e301cc8841a7324202be",
     "gki-android14-6.1": "273ae364c5b7c92ceb15634c9f075b6fc0501048",
     "gki-android15-6.6": "9d9464f191b2d846590ac4d1b52e123df135c401",
 }
