@@ -31,6 +31,17 @@ under its own license. Source and license:
 [qca/open-ath9k-htc-firmware](https://github.com/qca/open-ath9k-htc-firmware),
 also shipped in linux-firmware as `LICENCE.open-ath9k-htc-firmware`.
 
+## KernelPatch image - `.github/workflows/scripts/kpm/kpimg-61a0b98`
+
+The prebuilt KernelPatch kernel image (`kpimg`) the build patches into the
+kernel for KPM support, redistributed unmodified. It is the `kpimg` asset of
+the `kpm-ci` pre-release of ShirkNeko's
+[SukiSU_KernelPatch_patch](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch)
+(a fork of [bmax121/KernelPatch](https://github.com/bmax121/KernelPatch)),
+built from commit `61a0b98d28d6ef3bf8a4e0dde3cc3af058b01256`, licensed under
+the **GPL-2.0**. Its corresponding source is that commit. The build checks the
+file against the sha256 pinned in `kernel_builder.py` (`KPM_NEXT_KPIMG_SHA256`).
+
 ## AmneziaWG - fetched at build time, modified
 
 [amnezia-vpn/amneziawg-linux-kernel-module](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module),
@@ -56,6 +67,6 @@ during a build keep their own licenses.
 The kernel images and AnyKernel3 packages published under Releases are builds
 of the Linux kernel and are distributed under the **GPL-2.0**. Their
 corresponding source is the Android Common Kernel commit stated in each
-release's notes, plus the patches in this repository and the SukiSU-Nova /
+release's notes, plus the patches in this repository, the SukiSU-Nova /
 SUSFS / AmneziaWG commits pinned in `.github/workflows/scripts/config.py` for
-that release.
+that release and the KernelPatch commit of the kpimg above.

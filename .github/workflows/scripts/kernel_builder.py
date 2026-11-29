@@ -64,11 +64,29 @@ KPM_PATCH_URL = forgejo_raw_url("SukiSU_Patch", KPM_PATCH_REF, "kpm/patch_linux"
 #           40ce8be, but kptools -v must say e00)
 # Previous pair (v41085..v41094, ABI 1, 0.13.9 / d09): kpimg 1dface3
 # (sha256 67c6dd46...), kptools 40ce8be.
-KPM_NEXT_KPIMG_REF = "eec45788c9a115e5498040298133336d6b6071dd"
-KPM_NEXT_KPIMG_SHA256 = "14fc6564fa092afe4a2293268cd061da64a20f61dc91396a404daf13d053f5ca"
-KPM_NEXT_KPIMG_URL = forgejo_raw_url("SukiSU_Patch", KPM_NEXT_KPIMG_REF, "kpm/kpimg")
+#
+# 2026-11-30: SukiSU 35114 asks KernelPatch two new optional bridge ops:
+# 9 (SUKISU_KPM_HOST, `ksud kpm host`) and 10 (SUKISU_KPM_COMMANDS, the
+# command catalog of a loaded KPM). kpimg eec4578 doesn't know them
+# (`ksud kpm host` printed "unknown"); KernelPatch 61a0b98 ("expose module
+# command catalogs to the host") added them. Magic words, ABI 2, preset.h and
+# the version (e00) are unchanged, so KPM_NEXT_BRIDGE stays.
+# Since 2026-10-28 new kpimg builds are no longer committed to SukiSU_Patch
+# kpm/; they are only release assets of the `kpm-ci` pre-release on Forgejo
+# SukiSU_KernelPatch_patch, re-uploaded in place without moving the tag. So
+# the kpimg is now kept in this repository (kpm/kpimg-<ref>, sha256 pinned)
+# and nothing is downloaded:
+#   kpimg   kpm-ci asset uploaded 2026-11-27, compile time 10:38:15 Nov 27
+#           2026 UTC = commit time of 61a0b98, e00
+#   kptools SukiSU_KernelPatch_patch 61a0b98 (tools/ differs from 1c5b608
+#           only by the revert of #321)
+# Previous pair (v41097..v35114, ABI 2, e00): kpimg SukiSU_patch eec4578
+# (sha256 14fc6564...), kptools 1c5b608.
+KPM_NEXT_KPIMG_REF = "61a0b98d28d6ef3bf8a4e0dde3cc3af058b01256"   # KernelPatch commit the kpimg was built from
+KPM_NEXT_KPIMG_SHA256 = "17628747cb6d6f5f8fe70f5cfa733f5089ae090688643f2917357e661ce3c45c"
+KPM_NEXT_KPIMG_FILE = Path(__file__).parent / "kpm" / f"kpimg-{KPM_NEXT_KPIMG_REF[:7]}"
 KPM_NEXT_TOOLS_REPO = f"{SUKISU_FORGEJO}/SukiSU_KernelPatch_patch.git"
-KPM_NEXT_TOOLS_REF = "1c5b608916357ac86a94cc736e235db1fac4a29d"
+KPM_NEXT_TOOLS_REF = "61a0b98d28d6ef3bf8a4e0dde3cc3af058b01256"
 KPM_NEXT_VERSION = "e00"   # KernelPatch 0.14.0: kptools -v and the kpimg must both say this
 KPM_NEXT_BRIDGE = {
     "SUKISU_KPM_SUPERCALL_MAGIC": "0x53554b504d000002UL",
@@ -6133,7 +6151,7 @@ CONFIG_CIFS_XATTR=y
             if nxt:
                 self._mark("kpm_bridge", "failed", "SukiSU has no bridge.h, the pinned kpimg needs it (use --kpm-legacy)")
                 raise RuntimeError(
-                    f"KPM: the pinned KernelPatch (kpimg SukiSU_patch {KPM_NEXT_KPIMG_REF[:7]}) "
+                    f"KPM: the pinned KernelPatch (kpimg {KPM_NEXT_KPIMG_REF[:7]}) "
                     f"only speaks the new KPM bridge, but this SukiSU has no "
                     f"kernel/extension/kpm/bridge.h (older than 3b58d46f). KPM would not "
                     f"work. Build this SukiSU with --kpm-legacy. Stopping.")
@@ -6166,8 +6184,8 @@ CONFIG_CIFS_XATTR=y
         patch_linux, done with a pinned kptools + pinned kpimg (see the
         KPM_NEXT_* constants at the top of this file for why)."""
         import hashlib
-        logger.info(f"KPM_NEXT: KernelPatch {KPM_NEXT_VERSION} - kpimg SukiSU_patch "
-                    f"{KPM_NEXT_KPIMG_REF[:12]}, kptools SukiSU_KernelPatch_patch "
+        logger.info(f"KPM_NEXT: KernelPatch {KPM_NEXT_VERSION} - kpimg "
+                    f"{KPM_NEXT_KPIMG_FILE.name}, kptools SukiSU_KernelPatch_patch "
                     f"{KPM_NEXT_TOOLS_REF[:12]}")
         kptools = self._build_kpm_next_kptools()
         kpimg = image_dir / "kpimg"
@@ -6175,13 +6193,14 @@ CONFIG_CIFS_XATTR=y
         for f in (kpimg, oimage):
             if f.exists():
                 f.unlink()
-        self._run_cmd(f"curl -LSsf {KPM_NEXT_KPIMG_URL} -o {kpimg}", check=False)
+        if KPM_NEXT_KPIMG_FILE.is_file():
+            shutil.copyfile(KPM_NEXT_KPIMG_FILE, kpimg)
         digest = hashlib.sha256(kpimg.read_bytes()).hexdigest() if kpimg.exists() else ""
         if digest != KPM_NEXT_KPIMG_SHA256:
-            self._mark("kpm_image_patch", "failed", f"kpimg sha256 mismatch ({digest[:12] or 'download failed'})")
+            self._mark("kpm_image_patch", "failed", f"kpimg sha256 mismatch ({digest[:12] or 'file missing'})")
             raise RuntimeError(
-                f"KPM_NEXT: kpimg (SukiSU_patch {KPM_NEXT_KPIMG_REF[:12]}) download "
-                f"failed or its sha256 doesn't match (got {digest or 'nothing'}). Stopping.")
+                f"KPM_NEXT: kpimg {KPM_NEXT_KPIMG_FILE} is missing or its sha256 "
+                f"doesn't match (got {digest or 'nothing'}). Stopping.")
         image = image_dir / "Image"
         in_size = image.stat().st_size
         # kptools can print raw bytes on a bad Image, so go through a file

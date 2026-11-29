@@ -573,12 +573,19 @@ if [ -z "$SUSFS_FORCE" ] && [ -n "$SUSFS_PIN" ] && [ "$SUSFS_HEAD" != "$SUSFS_PI
     fi
 fi
 
-# ---- 2b. KPM patcher (SukiSU_patch kpm/) - information only -----------------
+# ---- 2b. KPM patcher (KernelPatch) - information only ----------------------
 # Two pinned KernelPatch versions, both in kernel_builder.py:
-#   KPM_PATCH_REF       kpm/patch_linux, --kpm-legacy only (KernelPatch 0.13.0)
-#   KPM_NEXT_KPIMG_REF  kpm/kpimg the build uses by default (+ kptools KPM_NEXT_TOOLS_REF)
-# This only tells you when upstream has published something newer than the
-# KPM pin, so it can be boot-tested. It never moves a pin.
+#   KPM_PATCH_REF       SukiSU_patch kpm/patch_linux, --kpm-legacy only (0.13.0)
+#   KPM_NEXT_KPIMG_REF  the default: kpimg kept in this repository
+#                       (.github/workflows/scripts/kpm/kpimg-<ref>, sha256
+#                       pinned) + kptools built from KPM_NEXT_TOOLS_REF
+# Since 2026-10-28 ShirkNeko no longer commits new kpimg builds to SukiSU_patch
+# kpm/; they are only assets of the `kpm-ci` pre-release of Forgejo
+# SukiSU_KernelPatch_patch (re-uploaded in place, the tag does not move), so
+# this script can't follow them - look at that release by hand now and then.
+# It still lists new SukiSU_patch kpm/ commits, in case uploads come back.
+# It never moves a pin.
+KPM_PATCH_SEEN="eec45788c9a115e5498040298133336d6b6071dd"   # last SukiSU_patch kpm/ commit looked at
 # Patcher versions known to make a kernel that doesn't boot on our phone:
 KPM_PATCH_BROKEN="7c6289c"   # 2026-10-18 "更新KPM": its patch_linux has an empty kpimg - bootloop at POCO logo
 # KernelPatch version of the KPM pin, from KPM_NEXT_VERSION ("e00" -> 0.14.0).
@@ -589,20 +596,25 @@ if [ -n "$KPM_NEXT_VER" ]; then
     KPM_NEXT_DOT="$((_kv >> 16)).$(((_kv >> 8) & 255)).$((_kv & 255))"
 fi
 kpm_patcher_report() {
-    local pin pin_full next next_full head newer c short line
+    local pin pin_full next tools seen_full newer c short line kfile
     pin="$(sed -n 's/^KPM_PATCH_REF = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
     next="$(sed -n 's/^KPM_NEXT_KPIMG_REF = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
-    hdr "KPM patcher (SukiSU_patch kpm/)"
+    tools="$(sed -n 's/^KPM_NEXT_TOOLS_REF = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
+    hdr "KPM patcher (KernelPatch)"
+    kfile="$BUILDER_DIR/kpm/kpimg-${next:0:7}"
+    if [ -n "$next" ] && [ -f "$kfile" ]; then
+        echo "  ${G}pinned${N}  kpimg ${next:0:7} (in this repo) + kptools ${tools:0:7}   (KernelPatch $KPM_NEXT_DOT)"
+    else
+        warn "The KPM pin kpimg ${next:0:8} is not in the repository ($kfile)."
+    fi
     if [ -z "$SKPATCH" ] || [ -z "$pin" ]; then
-        warn "Could not check (no SukiSU_patch copy or no KPM_PATCH_REF in kernel_builder.py)."
+        warn "Could not check SukiSU_patch kpm/ (no copy or no KPM_PATCH_REF in kernel_builder.py)."
         return 0
     fi
     pin_full="$(sha_of "$SKPATCH" "$pin")"
-    next_full=""
-    [ -n "$next" ] && next_full="$(sha_of "$SKPATCH" "$next")"
-    head="$(git -C "$SKPATCH" log -1 --format=%H origin/main -- kpm/ 2>/dev/null)"
-    if [ -z "$pin_full" ] || [ -z "$head" ]; then
-        warn "Could not find the pinned patcher ${pin:0:8} or kpm/ history in SukiSU_patch."
+    seen_full="$(sha_of "$SKPATCH" "$KPM_PATCH_SEEN")"
+    if [ -z "$pin_full" ] || [ -z "$seen_full" ]; then
+        warn "Could not find ${pin:0:8} / ${KPM_PATCH_SEEN:0:8} in SukiSU_patch."
         return 0
     fi
     newer=0
@@ -610,31 +622,20 @@ kpm_patcher_report() {
         [ -n "$c" ] || continue
         short="${c:0:7}"
         line="$(git -C "$SKPATCH" log -1 --date=short --format='%h   %ad   %s' "$c")"
-        if [ "$c" = "$next_full" ]; then
-            echo "  ${G}pinned${N}  $line   (KPM pin, KernelPatch $KPM_NEXT_DOT)"
-        elif [ -n "$next_full" ] && git -C "$SKPATCH" merge-base --is-ancestor "$c" "$next_full" 2>/dev/null; then
-            case " $KPM_PATCH_BROKEN " in
-                *" $short "*) echo "  older   $line   ${D:-}(known broken - bootloop)${N}" ;;
-                *)            echo "  older   $line   ${D:-}(older than the KPM pin)${N}" ;;
-            esac
-        else
-            case " $KPM_PATCH_BROKEN " in
-                *" $short "*) echo "  newer   $line   ${D:-}(known broken - bootloop)${N}" ;;
-                *) echo "  ${B}NEW${N}     $line"; newer=$((newer + 1)) ;;
-            esac
-        fi
-    done < <(git -C "$SKPATCH" log --format=%H "$pin_full..origin/main" -- kpm/ 2>/dev/null)
+        case " $KPM_PATCH_BROKEN " in
+            *" $short "*) echo "  newer   $line   ${D:-}(known broken - bootloop)${N}" ;;
+            *) echo "  ${B}NEW${N}     $line"; newer=$((newer + 1)) ;;
+        esac
+    done < <(git -C "$SKPATCH" log --format=%H "$seen_full..origin/main" -- kpm/ 2>/dev/null)
     echo "  legacy  $(git -C "$SKPATCH" log -1 --date=short --format='%h   %ad   %s' "$pin_full")   (--kpm-legacy)"
-    if [ -n "$next" ] && [ -z "$next_full" ]; then
-        warn "The KPM pin ${next:0:8} is not in SukiSU_patch history."
-    fi
     if [ "$newer" -gt 0 ]; then
-        warn "A KPM patcher newer than the KPM pin was published."
-        echo "        Send this output for a look - it needs a test build and"
+        warn "SukiSU_patch kpm/ has new commits again."
+        echo "        Send this output for a look - a new kpimg needs a test build and"
         echo "        'fastboot boot boot.img' before it can replace the pin."
         echo "        $FORGEJO/SukiSU_Patch/commits/branch/main/kpm"
     else
-        ok "Nothing newer than the KPM pin ${next:0:7}."
+        ok "No new SukiSU_patch kpm/ commits. Newer kpimg builds: kpm-ci release (check by hand)."
+        echo "        $FORGEJO/SukiSU_KernelPatch_patch/releases"
     fi
 }
 kpm_patcher_report

@@ -4,3 +4,6 @@
 # core.autocrlf=true setting (the Git for Windows default) for these
 # specific files, regardless of which platform clones/checks out the repo.
 *.patch text eol=lf
+
+# Prebuilt KernelPatch image (binary, never touch line endings)
+.github/workflows/scripts/kpm/kpimg-* binary
