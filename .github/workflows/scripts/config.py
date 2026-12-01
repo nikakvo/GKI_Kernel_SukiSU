@@ -131,6 +131,16 @@ DEFAULT_SUSFS_PINS = {
 # built in next to WireGuard. Always a full commit SHA, never a branch.
 # check-release.sh probes upstream master and rewrites this line too.
 DEFAULT_AMNEZIAWG_REF = "63ed35de3d3f135b17e8eae0b84949e7700303be"
+# KernelPatch for KPM (SukiSU_KernelPatch_patch on Forgejo). kptools is built
+# from this commit and its kpimg is kept in this repository as
+# .github/workflows/scripts/kpm/kpimg-<first 7 of the ref>, checked against
+# the sha256 below. This pair is the known-good KPM: every build uses it
+# unless --kpm-commit asks for another KernelPatch commit, which is then
+# built from source (kpimg + kptools) and falls back to this pair when that
+# fails. check-release.sh proposes the newest KernelPatch and, on answer 1,
+# copies the kpimg that build made into kpm/ and rewrites both lines.
+DEFAULT_KPM_REF = "61a0b98d28d6ef3bf8a4e0dde3cc3af058b01256"
+DEFAULT_KPM_KPIMG_SHA256 = "17628747cb6d6f5f8fe70f5cfa733f5089ae090688643f2917357e661ce3c45c"
 
 # SukiSU-Nova moved to ShirkNeko's own Forgejo server on 2026-11-16
 # (github.com/SukiSU-Nova/SukiSU-Nova stopped at c60f21b9 / 30000). SukiSU,
@@ -232,6 +242,8 @@ class BuildConfig:
     # amneziawg_commit (build.py fills it from DEFAULT_AMNEZIAWG_REF).
     use_amneziawg: bool = False
     amneziawg_commit: Optional[str] = None
+    # KernelPatch commit for KPM (build.py fills it from DEFAULT_KPM_REF).
+    kpm_commit: Optional[str] = None
     use_droidspaces: bool = False
     # Experimental, opt-in: CONFIG_CGROUP_PIDS for Droidspaces --pids-limit
     # via the kABI-neutral net_prio -> pids cgroup slot swap (android13-5.15).
@@ -343,6 +355,7 @@ class BuildConfig:
             "use_ath9k": self.use_ath9k,
             "use_amneziawg": self.use_amneziawg,
             "amneziawg_commit": self.amneziawg_commit,
+            "kpm_commit": self.kpm_commit,
             "use_droidspaces": self.use_droidspaces,
             "use_droidspaces_pids": self.use_droidspaces_pids,
             "support_op8e": self.support_op8e,

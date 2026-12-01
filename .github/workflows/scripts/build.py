@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import re
 import os
 import sys
 import json
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from config import (BuildConfig, AndroidVersion, KernelVersion, ANDROID_KERNEL_MAP, KSUVersion,
                     DEFAULT_KSU_REF, DEFAULT_KSU_VERSION_CODE, DEFAULT_SUSFS_PINS,
-                    DEFAULT_AMNEZIAWG_REF)
+                    DEFAULT_AMNEZIAWG_REF, DEFAULT_KPM_REF)
 from kernel_builder import KernelBuilder, BuildResult
 
 logging.basicConfig(
@@ -112,6 +113,13 @@ def parse_args() -> argparse.Namespace:
                              f"to build. Default: DEFAULT_AMNEZIAWG_REF in config.py "
                              f"({DEFAULT_AMNEZIAWG_REF[:8]}). check-release.sh prints this "
                              f"when upstream has a newer commit that fits.")
+    parser.add_argument("--kpm-commit", default=None,
+                        help=f"Full 40-character commit SHA of SukiSU_KernelPatch_patch for KPM. "
+                             f"Default: DEFAULT_KPM_REF in config.py ({DEFAULT_KPM_REF[:8]}), whose "
+                             f"kpimg is kept in the repository. Any other commit is built from "
+                             f"source (kpimg needs the Arm GNU Toolchain 12.2.Rel1 aarch64-none-elf, "
+                             f"see README) and falls back to the default when that fails. "
+                             f"check-release.sh prints this when a newer KernelPatch fits.")
     parser.add_argument("--droidspaces", action="store_true",
                         help="Enable Droidspaces (github.com/ravindu644/Droidspaces-OSS) container-runtime "
                              "support - real Linux namespace isolation (PID/IPC/Mount) instead of a plain "
@@ -195,11 +203,17 @@ def resolve_pins(args: argparse.Namespace):
     if args.amneziawg:
         logger.info(f"AmneziaWG commit:  {awg}"
                     + (" (default, config.py)" if not args.amneziawg_commit else ""))
-    return ksu_ref, code, susfs, awg
+    kpm = (args.kpm_commit or "").strip().lower() or DEFAULT_KPM_REF
+    if not re.fullmatch(r"[0-9a-f]{40}", kpm):
+        raise SystemExit(f"--kpm-commit must be a full 40-character commit SHA, got '{kpm}'")
+    if not args.no_kpm:
+        logger.info(f"KernelPatch (KPM): {kpm}"
+                    + (" (default, config.py)" if kpm == DEFAULT_KPM_REF else " (built from source)"))
+    return ksu_ref, code, susfs, awg, kpm
 
 
 def create_build_config(args: argparse.Namespace) -> BuildConfig:
-    ksu_ref, ksu_code, susfs_pin, awg_ref = resolve_pins(args)
+    ksu_ref, ksu_code, susfs_pin, awg_ref, kpm_ref = resolve_pins(args)
     return BuildConfig(
         android_version=args.android or "android14",
         kernel_version=args.kernel or "6.1",
@@ -220,6 +234,7 @@ def create_build_config(args: argparse.Namespace) -> BuildConfig:
         use_ath9k=args.ath9k,
         use_amneziawg=args.amneziawg,
         amneziawg_commit=awg_ref,
+        kpm_commit=kpm_ref,
         use_droidspaces=args.droidspaces,
         use_droidspaces_pids=args.droidspaces_pids,
         support_op8e=args.op8e,

@@ -31,16 +31,18 @@ under its own license. Source and license:
 [qca/open-ath9k-htc-firmware](https://github.com/qca/open-ath9k-htc-firmware),
 also shipped in linux-firmware as `LICENCE.open-ath9k-htc-firmware`.
 
-## KernelPatch image - `.github/workflows/scripts/kpm/kpimg-61a0b98`
+## KernelPatch image - `.github/workflows/scripts/kpm/kpimg-<sha7>`
 
-The prebuilt KernelPatch kernel image (`kpimg`) the build patches into the
-kernel for KPM support, redistributed unmodified. It is the `kpimg` asset of
-the `kpm-ci` pre-release of ShirkNeko's
+The KernelPatch kernel image (`kpimg`) the build patches into the kernel for
+KPM support, unmodified. It comes from ShirkNeko's
 [SukiSU_KernelPatch_patch](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch)
 (a fork of [bmax121/KernelPatch](https://github.com/bmax121/KernelPatch)),
-built from commit `61a0b98d28d6ef3bf8a4e0dde3cc3af058b01256`, licensed under
-the **GPL-2.0**. Its corresponding source is that commit. The build checks the
-file against the sha256 pinned in `kernel_builder.py` (`KPM_NEXT_KPIMG_SHA256`).
+licensed under the **GPL-2.0**, and is built from the commit named in
+`config.py` (`DEFAULT_KPM_REF`; the file name carries its first 7 characters)
+- either the `kpimg` asset of the `kpm-ci` pre-release, or built from that
+commit with `--kpm-commit` (see README, "KernelPatch from source"). Its
+corresponding source is that commit. The build checks the file against
+`DEFAULT_KPM_KPIMG_SHA256` in `config.py`.
 
 ## AmneziaWG - fetched at build time, modified
 

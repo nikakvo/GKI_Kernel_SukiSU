@@ -183,7 +183,8 @@ Useful `build-kernel.sh` options:
 | Option | Meaning |
 |--------|---------|
 | `--no-pids` | Build without `CONFIG_CGROUP_PIDS` for Droidspaces (it is on by default, android13-5.15) |
-| `--kpm-legacy` | Old KPM patcher (KernelPatch 0.13.0) for SukiSU 41083 and older. Default is the pinned KernelPatch (0.14.0, KPM bridge ABI 2), which current SukiSU needs |
+| `--kpm-commit <sha>` | Build KPM's `kpimg` + `kptools` from this SukiSU_KernelPatch_patch commit (see "KernelPatch from source"). Default is the known-good `DEFAULT_KPM_REF` from `config.py` |
+| `--kpm-legacy` | Old KPM patcher (KernelPatch 0.13.0) for SukiSU 41083 and older. Default is the pinned KernelPatch (KPM bridge), which current SukiSU needs |
 | `--ksu-commit <ref>` | Other SukiSU-Nova commit / tag / `main` |
 | `--ksu-version-code <n>` | Version number the kernel reports - must match your manager |
 | `--susfs-commit <ref>` | Other susfs commit, `branch=hash,...`, or `latest` |
@@ -193,13 +194,17 @@ Useful `build-kernel.sh` options:
 
 ### Checking for updates: `check-release.sh`
 
-SukiSU-Nova and SUSFS move fast, and the newest commits don't always fit together. `check-release.sh` finds the newest SukiSU-Nova and susfs commits, applies the SUSFS patch in a throwaway tree with the same recovery code the build uses, and prints the exact build command. Hunks that `patch` could only apply with fuzz are checked too: code that landed outside a function stops it, anything new is shown as a warning. It checks the newest AmneziaWG commit the same way; one that doesn't fit is left out and the build keeps the last working one:
+SukiSU-Nova and SUSFS move fast, and the newest commits don't always fit together. `check-release.sh` finds the newest SukiSU-Nova and susfs commits, applies the SUSFS patch in a throwaway tree with the same recovery code the build uses, and prints the exact build command. Hunks that `patch` could only apply with fuzz are checked too: code that landed outside a function stops it, anything new is shown as a warning. It checks the newest AmneziaWG commit the same way; one that doesn't fit is left out and the build keeps the last working one. KernelPatch (KPM) too: when main of SukiSU_KernelPatch_patch has commits that change `kpimg` or `kptools`, its KPM bridge matches the SukiSU-Nova being built and its `kpimg` compiles, the build command gets `--kpm-commit <sha>`:
 
 - **OK ... Build this** - new combination, patches cleanly.
 - **OK ... You're up to date** - nothing new.
 - **STOP** - upstream changed something the pipeline doesn't handle yet; the last working command is printed instead.
 
-After you build, flash and test, run it again and answer `1`: it saves the new pins in `config.py`, commits only that file (`Pin SukiSU <code> + susfs <sha7>`) and pushes `main` to your `origin` (`--no-push` commits without pushing; if `config.py` already had other local edits it saves the pins but commits nothing). Answer `3` to blacklist a broken combination.
+After you build, flash and test, run it again and answer `1`: it saves the new pins in `config.py`, commits only that file (`Pin SukiSU <code> + susfs <sha7>`) and pushes `main` to your `origin` (`--no-push` commits without pushing; if `config.py` already had other local edits it saves the pins but commits nothing). With a new KernelPatch it also moves the `kpimg` that build made and you tested (`kpimg-<sha7>` next to `PATCH_STATUS.json`) into `.github/workflows/scripts/kpm/` and commits it with `config.py`. Answer `3` to blacklist a broken combination.
+
+### KernelPatch from source
+
+The known-good KernelPatch is `DEFAULT_KPM_REF` in `config.py`: `kptools` is built from that commit and its `kpimg` is kept in `.github/workflows/scripts/kpm/` (sha256-checked), so normal builds and GitHub Actions need nothing extra. `--kpm-commit <sha>` builds `kpimg` and `kptools` from another SukiSU_KernelPatch_patch commit. `kpimg` must be built with the same compiler upstream's CI uses, the Arm GNU Toolchain 12.2.Rel1 for `aarch64-none-elf` (x86_64 Linux host), from Arm's download page; check it against Arm's `.sha256asc` file and unpack it into `~/toolchains/` (or point `KPM_TOOLCHAIN` at its folder). If that build fails for any reason (no toolchain, Forgejo not reachable, compile error, a KPM bridge that doesn't match SukiSU-Nova) the build falls back to the known-good KernelPatch and marks `kpm_image_patch` as `FALLBACK` in `PATCH_STATUS.json`.
 
 `--susfs <commit>` tests one susfs commit instead of the branch HEAD, and `--ksu <commit>` one SukiSU-Nova commit instead of main HEAD (for example the commit right before one susfs has not synced with yet - a STOP prints that command). The manager must be the build of that same commit.
 

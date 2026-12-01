@@ -127,11 +127,13 @@ for n in ast.parse(open(sys.argv[1]).read()).body:
     if isinstance(n, ast.Assign) and len(n.targets) == 1:
         name = getattr(n.targets[0], "id", None)
         if name in ("DEFAULT_KSU_REF", "DEFAULT_KSU_VERSION_CODE", "DEFAULT_SUSFS_PINS",
-                    "DEFAULT_AMNEZIAWG_REF"):
+                    "DEFAULT_AMNEZIAWG_REF", "DEFAULT_KPM_REF", "DEFAULT_KPM_KPIMG_SHA256"):
             vals[name] = ast.literal_eval(n.value)
 print(f"PINNED_KSU_REF={vals.get('DEFAULT_KSU_REF', '')}")
 print(f"PINNED_KSU_VERSION_CODE={vals.get('DEFAULT_KSU_VERSION_CODE', '')}")
 print(f"PINNED_AWG_REF={vals.get('DEFAULT_AMNEZIAWG_REF', '')}")
+print(f"PINNED_KPM_REF={vals.get('DEFAULT_KPM_REF', '')}")
+print(f"PINNED_KPM_SHA={vals.get('DEFAULT_KPM_KPIMG_SHA256', '')}")
 for b, r in vals.get("DEFAULT_SUSFS_PINS", {}).items():
     print(f"SUSFS {b} {r}")
 PY
@@ -139,6 +141,8 @@ PY
     PINNED_KSU_REF="$(printf '%s\n' "$out" | sed -n 's/^PINNED_KSU_REF=//p')"
     PINNED_KSU_VERSION_CODE="$(printf '%s\n' "$out" | sed -n 's/^PINNED_KSU_VERSION_CODE=//p')"
     PINNED_AWG_REF="$(printf '%s\n' "$out" | sed -n 's/^PINNED_AWG_REF=//p')"
+    PINNED_KPM_REF="$(printf '%s\n' "$out" | sed -n 's/^PINNED_KPM_REF=//p')"
+    PINNED_KPM_SHA="$(printf '%s\n' "$out" | sed -n 's/^PINNED_KPM_SHA=//p')"
     declare -gA PINNED_SUSFS=()
     while read -r _ b r; do PINNED_SUSFS[$b]="$r"; done \
         < <(printf '%s\n' "$out" | grep '^SUSFS ')
@@ -170,10 +174,6 @@ sync_repo() {   # $1=url $2=dir $3=label
 }
 sync_repo "$SUKI_URL"  "$SUKI"  "SukiSU"       || exit 1
 sync_repo "$SUSFS_URL" "$SUSFS" "susfs4ksu"    || exit 1
-# KPM image patcher (informational only, never stops the run)
-SKPATCH_URL="$FORGEJO/SukiSU_Patch.git"
-SKPATCH="$CACHE/SukiSU_patch"
-sync_repo "$SKPATCH_URL" "$SKPATCH" "SukiSU_patch (KPM patcher)" || SKPATCH=""
 # AmneziaWG (never stops the run: on any trouble the known-good pin is used)
 AWGREPO="$CACHE/amneziawg-linux-kernel-module"
 if [ "$BRANCH" = "gki-android13-5.15" ]; then
@@ -207,12 +207,12 @@ touch "$BROKEN"
 AWG_BROKEN="$CACHE/broken-amneziawg"
 touch "$AWG_BROKEN"
 
-save_pins() {   # $1=ksu sha  $2=susfs sha  $3=version code  [$4=amneziawg sha] -> edits config.py
+save_pins() {   # $1=ksu sha  $2=susfs sha  $3=version code  [$4=amneziawg sha] [$5=kpm sha $6=kpimg sha256] -> edits config.py
     # temp file in the same dir so the final mv is an atomic rename
     local tmp; tmp="$(mktemp "$BUILDER_DIR/.config.py.XXXXXX")" || return 1
-    python3 - "$CONFIG_PY" "$tmp" "$BRANCH" "$1" "$2" "$3" "${4:-}" <<'PY' || { rm -f "$tmp"; return 1; }
+    python3 - "$CONFIG_PY" "$tmp" "$BRANCH" "$1" "$2" "$3" "${4:-}" "${5:-}" "${6:-}" <<'PY' || { rm -f "$tmp"; return 1; }
 import ast, re, sys
-src_path, dst, branch, ksu, susfs, code, awg = sys.argv[1:]
+src_path, dst, branch, ksu, susfs, code, awg, kpm, kpm_sha = sys.argv[1:]
 s = open(src_path).read()
 
 def sub1(pattern, repl, text):
@@ -229,6 +229,11 @@ if awg:
     if not re.fullmatch(r"[0-9a-f]{40}", awg):
         sys.exit(f"not a full AmneziaWG commit SHA: {awg}")
     s = sub1(r'^DEFAULT_AMNEZIAWG_REF = "[^"]*"', f'DEFAULT_AMNEZIAWG_REF = "{awg}"', s)
+if kpm:
+    if not re.fullmatch(r"[0-9a-f]{40}", kpm) or not re.fullmatch(r"[0-9a-f]{64}", kpm_sha):
+        sys.exit(f"not a full KernelPatch SHA / kpimg sha256: {kpm} {kpm_sha}")
+    s = sub1(r'^DEFAULT_KPM_REF = "[^"]*"', f'DEFAULT_KPM_REF = "{kpm}"', s)
+    s = sub1(r'^DEFAULT_KPM_KPIMG_SHA256 = "[^"]*"', f'DEFAULT_KPM_KPIMG_SHA256 = "{kpm_sha}"', s)
 
 line = re.compile(r'^(\s*)"' + re.escape(branch) + r'": "[0-9a-f+]*",', re.M)
 if line.search(s):
@@ -249,29 +254,38 @@ if branch == "gki-android13-5.15":
     assert ast.literal_eval(vals["DEFAULT_KSU_VERSION_CODE"]) == int(code)
 if awg:
     assert ast.literal_eval(vals["DEFAULT_AMNEZIAWG_REF"]) == awg
+if kpm:
+    assert ast.literal_eval(vals["DEFAULT_KPM_REF"]) == kpm
+    assert ast.literal_eval(vals["DEFAULT_KPM_KPIMG_SHA256"]) == kpm_sha
 open(dst, "w").write(s)
 PY
     chmod --reference="$CONFIG_PY" "$tmp" 2>/dev/null
     mv -f "$tmp" "$CONFIG_PY"
 }
 
-commit_pins() {   # $1=commit message  $2=1 if config.py had no other edits  [$3=version code]
-    local g=(git -C "$SCRIPT_DIR") br sha
-    if [ "$2" != 1 ]; then
+commit_pins() {   # $1=commit message  $2=1 if config.py had no other edits  [$3=version code] [more paths: kpm/ files]
+    local g=(git -C "$SCRIPT_DIR") br sha msg="$1" clean="$2" code="${3:-}" what="config.py only"
+    shift 3 2>/dev/null || shift $#
+    if [ "$clean" != 1 ]; then
         warn "config.py had other local edits (or this is not a git clone) -"
-        echo "        nothing committed. Commit and push config.py by hand."
+        echo "        nothing committed. Commit and push config.py${1:+ and kpm/} by hand."
         return 0
     fi
     if "${g[@]}" diff --quiet HEAD -- "$CONFIG_PY"; then
         info "config.py already holds these pins - nothing to commit."
         return 0
     fi
-    if ! "${g[@]}" commit -q -m "$1" -- "$CONFIG_PY"; then
+    if [ $# -gt 0 ]; then
+        # new kpimg must be known to git before a commit with paths can take it
+        "${g[@]}" add -- "$@" 2>/dev/null
+        what="config.py + kpm/"
+    fi
+    if ! "${g[@]}" commit -q -m "$msg" -- "$CONFIG_PY" "$@"; then
         warn "git commit failed - config.py is saved, commit and push it by hand."
         return 0
     fi
     sha="$("${g[@]}" rev-parse --short HEAD)"
-    ok "Committed $sha  \"$1\"  (config.py only)"
+    ok "Committed $sha  \"$msg\"  ($what)"
     br="$("${g[@]}" symbolic-ref -q --short HEAD)"
     if [ "$PUSH" != 1 ]; then
         echo "        --no-push: not pushed. Push it yourself: git push origin main"
@@ -279,26 +293,55 @@ commit_pins() {   # $1=commit message  $2=1 if config.py had no other edits  [$3
         warn "Current branch is '${br:-detached}', not main - not pushed."
     elif "${g[@]}" push -q origin main; then
         ok "Pushed main to origin - CI and forks (after Sync fork) use the new pins."
-        [ -n "${3:-}" ] && echo "        Release: tag v$3 on $sha (the pushed main HEAD)."
+        [ -n "$code" ] && echo "        Release: tag v$code on $sha (the pushed main HEAD)."
     else
         warn "git push failed - the commit is local. Run:"
         echo "        git pull --rebase origin main && git push origin main"
     fi
 }
 
+# The kpimg a --kpm-commit build made: kpimg-<ref7> next to PATCH_STATUS.json in
+# a build folder, PATCH_STATUS.json saying it was built from source (not
+# FALLBACK) with exactly this sha256. Prints "<path> <sha256>", newest first.
+tested_kpimg() {   # $1=KernelPatch sha
+    local f dir sum
+    for f in $(ls -t "$HOME"/gki-workspace/*/kpimg-"${1:0:7}" 2>/dev/null); do
+        dir="$(dirname "$f")"
+        [ -f "$dir/PATCH_STATUS.json" ] || continue
+        sum="$(sha256sum "$f" | cut -d' ' -f1)"
+        python3 - "$dir/PATCH_STATUS.json" "$1" "$sum" <<'PY' || continue
+import json, sys
+d = json.load(open(sys.argv[1])).get("patches", {}).get("kpm_image_patch", {})
+det = d.get("detail", "")
+ok = (d.get("status") == "applied" and not det.startswith("FALLBACK")
+      and f"KernelPatch {sys.argv[2][:12]} built from source" in det
+      and f"kpimg sha256 {sys.argv[3]}" in det)
+sys.exit(0 if ok else 1)
+PY
+        printf '%s %s\n' "$f" "$sum"
+        return 0
+    done
+    return 1
+}
+
 if [ -s "$PENDING" ]; then
-    # 5th field (AmneziaWG sha) is empty in files written by older versions
-    read -r P_KSU P_SUSFS P_CODE P_DATE P_AWG < "$PENDING"
+    # 5th field (AmneziaWG sha) is empty in files written by older versions,
+    # 6th (KernelPatch sha) is new since 2026-12-01; "-" = none
+    read -r P_KSU P_SUSFS P_CODE P_DATE P_AWG P_KPM < "$PENDING"
+    [ "${P_AWG:-}" = "-" ] && P_AWG=""
+    [ "${P_KPM:-}" = "-" ] && P_KPM=""
     PIN_NOW="$(git -C "$SUKI" rev-parse -q --verify "$PINNED_KSU_REF^{commit}" 2>/dev/null)"
     P_KSU_SAVED=0
     [ "$P_KSU" = "$PIN_NOW" ] && [ "$P_SUSFS" = "$(norm_susfs "${PINNED_SUSFS[$BRANCH]:-}")" ] && P_KSU_SAVED=1
-    if [ "$P_KSU_SAVED" = 1 ] && { [ -z "${P_AWG:-}" ] || [ "$P_AWG" = "$PINNED_AWG_REF" ]; }; then
+    if [ "$P_KSU_SAVED" = 1 ] && { [ -z "${P_AWG:-}" ] || [ "$P_AWG" = "$PINNED_AWG_REF" ]; } \
+       && { [ -z "${P_KPM:-}" ] || [ "$P_KPM" = "$PINNED_KPM_REF" ]; }; then
         rm -f "$PENDING"          # already saved (e.g. by hand)
     elif [ "$ASK" = 1 ] && [ -t 0 ]; then
         hdr "Last suggested build ($P_DATE)"
         echo "  SukiSU  ${P_KSU:0:8}   version $P_CODE"
         echo "  susfs   $(short_susfs "$P_SUSFS")   ($BRANCH)"
         [ -n "${P_AWG:-}" ] && echo "  AmneziaWG ${P_AWG:0:8}"
+        [ -n "${P_KPM:-}" ] && echo "  KernelPatch ${P_KPM:0:8} (built from source)"
         echo
         echo "  Did you build, flash and test it?"
         echo "    1) Yes, it works  - save it as the new known-good build"
@@ -319,14 +362,36 @@ if [ -s "$PENDING" ]; then
                 fi
                 [ -n "${P_AWG:-}" ] && [ "$P_AWG" != "$PINNED_AWG_REF" ] &&
                     COMMIT_MSG="$COMMIT_MSG + AmneziaWG ${P_AWG:0:7}"
-                if save_pins "$P_KSU" "$P_SUSFS" "$P_CODE" "${P_AWG:-}"; then
+                # new KernelPatch: take the kpimg that build made and tested
+                KP_SAVE=""; KP_SUM=""; KP_FILES=()
+                if [ -n "${P_KPM:-}" ] && [ "$P_KPM" != "$PINNED_KPM_REF" ]; then
+                    if KP_FOUND="$(tested_kpimg "$P_KPM")"; then
+                        KP_SRC="${KP_FOUND% *}"; KP_SUM="${KP_FOUND#* }"
+                        KP_NEW_FILE="$BUILDER_DIR/kpm/kpimg-${P_KPM:0:7}"
+                        KP_OLD_FILE="$BUILDER_DIR/kpm/kpimg-${PINNED_KPM_REF:0:7}"
+                        if install -m 644 "$KP_SRC" "$KP_NEW_FILE"; then
+                            KP_SAVE="$P_KPM"; KP_FILES=("$KP_NEW_FILE")
+                            if [ "$KP_OLD_FILE" != "$KP_NEW_FILE" ] && [ -f "$KP_OLD_FILE" ]; then
+                                rm -f "$KP_OLD_FILE"; KP_FILES+=("$KP_OLD_FILE")
+                            fi
+                            COMMIT_MSG="$COMMIT_MSG + KernelPatch ${P_KPM:0:7}"
+                            ok "kpimg-${P_KPM:0:7} taken from $(dirname "$KP_SRC") (sha256 ${KP_SUM:0:16}...)."
+                        fi
+                    fi
+                    if [ -z "$KP_SAVE" ]; then
+                        warn "No tested kpimg-${P_KPM:0:7} found (the build fell back, or ran elsewhere) -"
+                        echo "        the KernelPatch pin stays ${PINNED_KPM_REF:0:8}; the rest is saved."
+                    fi
+                fi
+                if save_pins "$P_KSU" "$P_SUSFS" "$P_CODE" "${P_AWG:-}" "$KP_SAVE" "$KP_SUM"; then
                     rm -f "$PENDING"
                     [ "$BRANCH" = "gki-android13-5.15" ] && {
                         PINNED_KSU_REF="$P_KSU"; PINNED_KSU_VERSION_CODE="$P_CODE"; }
                     PINNED_SUSFS[$BRANCH]="$P_SUSFS"
                     [ -n "${P_AWG:-}" ] && PINNED_AWG_REF="$P_AWG"
+                    [ -n "$KP_SAVE" ] && { PINNED_KPM_REF="$KP_SAVE"; PINNED_KPM_SHA="$KP_SUM"; }
                     ok "Saved as the known-good build in config.py."
-                    commit_pins "$COMMIT_MSG" "$CFG_CLEAN" "$([ "$BRANCH" = "gki-android13-5.15" ] && echo "$P_CODE")"
+                    commit_pins "$COMMIT_MSG" "$CFG_CLEAN" "$([ "$BRANCH" = "gki-android13-5.15" ] && echo "$P_CODE")" "${KP_FILES[@]}"
                 else
                     bad "Could not update config.py - pins unchanged. Edit them by hand."
                 fi ;;
@@ -340,6 +405,10 @@ if [ -s "$PENDING" ]; then
                 if [ -n "${P_AWG:-}" ] && [ "$P_AWG" != "$PINNED_AWG_REF" ]; then
                     echo "$P_AWG" >> "$AWG_BROKEN"
                     warn "AmneziaWG ${P_AWG:0:8} marked as broken (list: $AWG_BROKEN)."
+                fi
+                if [ -n "${P_KPM:-}" ] && [ "$P_KPM" != "$PINNED_KPM_REF" ]; then
+                    echo "$P_KPM" >> "$CACHE/broken-kpm"
+                    warn "KernelPatch ${P_KPM:0:8} marked as broken (list: $CACHE/broken-kpm)."
                 fi
                 rm -f "$PENDING"
                 echo "        It won't be suggested again." ;;
@@ -573,72 +642,139 @@ if [ -z "$SUSFS_FORCE" ] && [ -n "$SUSFS_PIN" ] && [ "$SUSFS_HEAD" != "$SUSFS_PI
     fi
 fi
 
-# ---- 2b. KPM patcher (KernelPatch) - information only ----------------------
-# Two pinned KernelPatch versions, both in kernel_builder.py:
-#   KPM_PATCH_REF       SukiSU_patch kpm/patch_linux, --kpm-legacy only (0.13.0)
-#   KPM_NEXT_KPIMG_REF  the default: kpimg kept in this repository
-#                       (.github/workflows/scripts/kpm/kpimg-<ref>, sha256
-#                       pinned) + kptools built from KPM_NEXT_TOOLS_REF
-# Since 2026-10-28 ShirkNeko no longer commits new kpimg builds to SukiSU_patch
-# kpm/; they are only assets of the `kpm-ci` pre-release of Forgejo
-# SukiSU_KernelPatch_patch (re-uploaded in place, the tag does not move), so
-# this script can't follow them - look at that release by hand now and then.
-# It still lists new SukiSU_patch kpm/ commits, in case uploads come back.
-# It never moves a pin.
-KPM_PATCH_SEEN="eec45788c9a115e5498040298133336d6b6071dd"   # last SukiSU_patch kpm/ commit looked at
-# Patcher versions known to make a kernel that doesn't boot on our phone:
-KPM_PATCH_BROKEN="7c6289c"   # 2026-10-18 "更新KPM": its patch_linux has an empty kpimg - bootloop at POCO logo
-# KernelPatch version of the KPM pin, from KPM_NEXT_VERSION ("e00" -> 0.14.0).
-KPM_NEXT_VER="$(sed -n 's/^KPM_NEXT_VERSION = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
-KPM_NEXT_DOT="?"
-if [ -n "$KPM_NEXT_VER" ]; then
-    _kv=$((16#$KPM_NEXT_VER))
-    KPM_NEXT_DOT="$((_kv >> 16)).$(((_kv >> 8) & 255)).$((_kv & 255))"
-fi
-kpm_patcher_report() {
-    local pin pin_full next tools seen_full newer c short line kfile
-    pin="$(sed -n 's/^KPM_PATCH_REF = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
-    next="$(sed -n 's/^KPM_NEXT_KPIMG_REF = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
-    tools="$(sed -n 's/^KPM_NEXT_TOOLS_REF = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
-    hdr "KPM patcher (KernelPatch)"
-    kfile="$BUILDER_DIR/kpm/kpimg-${next:0:7}"
-    if [ -n "$next" ] && [ -f "$kfile" ]; then
-        echo "  ${G}pinned${N}  kpimg ${next:0:7} (in this repo) + kptools ${tools:0:7}   (KernelPatch $KPM_NEXT_DOT)"
-    else
-        warn "The KPM pin kpimg ${next:0:8} is not in the repository ($kfile)."
-    fi
-    if [ -z "$SKPATCH" ] || [ -z "$pin" ]; then
-        warn "Could not check SukiSU_patch kpm/ (no copy or no KPM_PATCH_REF in kernel_builder.py)."
-        return 0
-    fi
-    pin_full="$(sha_of "$SKPATCH" "$pin")"
-    seen_full="$(sha_of "$SKPATCH" "$KPM_PATCH_SEEN")"
-    if [ -z "$pin_full" ] || [ -z "$seen_full" ]; then
-        warn "Could not find ${pin:0:8} / ${KPM_PATCH_SEEN:0:8} in SukiSU_patch."
-        return 0
-    fi
-    newer=0
-    while read -r c; do
-        [ -n "$c" ] || continue
-        short="${c:0:7}"
-        line="$(git -C "$SKPATCH" log -1 --date=short --format='%h   %ad   %s' "$c")"
-        case " $KPM_PATCH_BROKEN " in
-            *" $short "*) echo "  newer   $line   ${D:-}(known broken - bootloop)${N}" ;;
-            *) echo "  ${B}NEW${N}     $line"; newer=$((newer + 1)) ;;
-        esac
-    done < <(git -C "$SKPATCH" log --format=%H "$seen_full..origin/main" -- kpm/ 2>/dev/null)
-    echo "  legacy  $(git -C "$SKPATCH" log -1 --date=short --format='%h   %ad   %s' "$pin_full")   (--kpm-legacy)"
-    if [ "$newer" -gt 0 ]; then
-        warn "SukiSU_patch kpm/ has new commits again."
-        echo "        Send this output for a look - a new kpimg needs a test build and"
-        echo "        'fastboot boot boot.img' before it can replace the pin."
-        echo "        $FORGEJO/SukiSU_Patch/commits/branch/main/kpm"
-    else
-        ok "No new SukiSU_patch kpm/ commits. Newer kpimg builds: kpm-ci release (check by hand)."
-        echo "        $FORGEJO/SukiSU_KernelPatch_patch/releases"
-    fi
+# ---- 2b. KernelPatch (KPM) --------------------------------------------------
+# The known-good KernelPatch is DEFAULT_KPM_REF in config.py: kptools built
+# from that commit + its kpimg kept in this repository
+# (.github/workflows/scripts/kpm/kpimg-<ref7>, sha256 DEFAULT_KPM_KPIMG_SHA256).
+# This compares it with main of Forgejo SukiSU_KernelPatch_patch. When main has
+# commits that change kpimg or kptools (kernel/, tools/, version, banner), its bridge
+# matches the SukiSU being built and its kpimg compiles here (same toolchain as
+# the build), the build command gets --kpm-commit <main>: the build makes kpimg
+# + kptools from source and falls back to the known-good pair if that fails.
+# Answer 1 then moves the tested kpimg into kpm/ and the pin in config.py.
+# Commits outside those folders (kpms/, KernelPatchModule/, docs) don't change
+# the kpimg, so they never trigger a new build. Never a STOP.
+# SukiSU_patch kpm/patch_linux (KPM_PATCH_REF) is only the --kpm-legacy patcher.
+KPREPO="$CACHE/SukiSU_KernelPatch_patch"
+sync_repo "$FORGEJO/SukiSU_KernelPatch_patch.git" "$KPREPO" "SukiSU_KernelPatch_patch (KernelPatch)" || KPREPO=""
+KPM_BROKEN="$CACHE/broken-kpm"
+touch "$KPM_BROKEN"
+KPM_USE="$PINNED_KPM_REF"; KPM_NEW=0; KPMC_ARG=""
+KPM_TC_NAME="arm-gnu-toolchain-12.2.rel1-x86_64-aarch64-none-elf"
+kpm_toolchain() {   # -> TARGET_COMPILE prefix, same lookup as kernel_builder.py
+    local d gcc
+    for d in "${KPM_TOOLCHAIN:-}" "$HOME/toolchains/$KPM_TC_NAME"; do
+        [ -n "$d" ] || continue
+        gcc="$d/bin/aarch64-none-elf-gcc"
+        [ -x "$gcc" ] || continue
+        "$gcc" --version 2>/dev/null | head -n 1 | grep -qF "12.2.Rel1" && { printf '%s' "${gcc%gcc}"; return 0; }
+    done
+    return 1
 }
-kpm_patcher_report
+kp_version_of() {   # $1=ref -> "0.14.0"
+    git -C "$KPREPO" show "$1:version" 2>/dev/null | awk '/MAJOR/{a=$3} /MINOR/{b=$3} /PATCH/{c=$3} END{if (a!="") print a"."b"."c}'
+}
+kp_bridge_of() {    # $1=ref -> the 4 bridge defines of its kpimg, one per line
+    git -C "$KPREPO" show "$1:kernel/patch/sukisu/supercall.h" 2>/dev/null \
+        | grep -E '^#define[[:space:]]+SUKISU_KPM_(SUPERCALL_MAGIC[23]?|ABI_VERSION)[[:space:]]' \
+        | awk '{print $2" "$3}' | sort
+}
+suki_bridge_of() {  # $1=SukiSU ref -> same 4 defines from bridge.h
+    git -C "$SUKI" show "$1:kernel/extension/kpm/bridge.h" 2>/dev/null \
+        | grep -E '^#define[[:space:]]+SUKISU_KPM_(SUPERCALL_MAGIC[23]?|ABI_VERSION)[[:space:]]' \
+        | awk '{print $2" "$3}' | sort
+}
+kpm_report() {
+    local kfile head pin_full rel other tc tmp epoch log size legacy
+    hdr "KernelPatch (KPM)"
+    kfile="$BUILDER_DIR/kpm/kpimg-${PINNED_KPM_REF:0:7}"
+    if [ -z "$PINNED_KPM_REF" ]; then
+        warn "No DEFAULT_KPM_REF in config.py - this config.py is too old for this script."
+        return 0
+    fi
+    if [ ! -f "$kfile" ] || [ "$(sha256sum "$kfile" | cut -d' ' -f1)" != "$PINNED_KPM_SHA" ]; then
+        warn "kpimg-${PINNED_KPM_REF:0:7} is missing in kpm/ or its sha256 is not DEFAULT_KPM_KPIMG_SHA256 - the build would stop."
+    fi
+    legacy="$(sed -n 's/^KPM_PATCH_REF = "\([0-9a-f]*\)".*/\1/p' "$BUILDER_DIR/kernel_builder.py" 2>/dev/null | head -n 1)"
+    if [ -z "$KPREPO" ]; then
+        echo "  ${G}pinned${N}  ${PINNED_KPM_REF:0:8}   (kpimg in this repo)"
+        warn "Could not reach SukiSU_KernelPatch_patch - the build uses the known-good ${PINNED_KPM_REF:0:8}."
+        return 0
+    fi
+    head="$(sha_of "$KPREPO" origin/main)"
+    pin_full="$(sha_of "$KPREPO" "$PINNED_KPM_REF")"
+    echo "             SHA        DATE         VERSION"
+    if [ -n "$pin_full" ]; then
+        echo "  pinned     ${pin_full:0:8}   $(git -C "$KPREPO" log -1 --date=short --format=%ad "$pin_full")   $(kp_version_of "$pin_full")   (kpimg in this repo)"
+    else
+        echo "  pinned     ${PINNED_KPM_REF:0:8}   ?            ?        (not found upstream any more - kpimg in this repo still works)"
+    fi
+    [ -n "$head" ] && echo "  newest     ${head:0:8}   $(git -C "$KPREPO" log -1 --date=short --format=%ad "$head")   $(kp_version_of "$head")"
+    [ -n "$legacy" ] && echo "  legacy     ${legacy:0:8}   SukiSU_patch kpm/patch_linux, KernelPatch 0.13.0 (--kpm-legacy only)"
+    if [ -z "$head" ]; then
+        warn "No main branch upstream - the build uses the known-good ${PINNED_KPM_REF:0:8}."
+        return 0
+    fi
+    if [ "$head" = "$pin_full" ]; then
+        ok "KernelPatch main is the known-good commit - up to date."
+        return 0
+    fi
+    if [ -n "$pin_full" ] && git -C "$KPREPO" merge-base --is-ancestor "$pin_full" "$head" 2>/dev/null; then
+        rel="$(git -C "$KPREPO" rev-list --count "$pin_full..$head" -- kernel tools version banner)"
+        other="$(( $(git -C "$KPREPO" rev-list --count "$pin_full..$head") - rel ))"
+        echo
+        if [ "$rel" = 0 ]; then
+            ok "$other new commit(s), none in kernel/ tools/ version banner - kpimg and kptools would be the same."
+            echo "        Staying on the known-good ${PINNED_KPM_REF:0:8}."
+            return 0
+        fi
+        if [ "$other" -gt 0 ]; then
+            echo "  $rel commit(s) change kpimg / kptools (kernel/ tools/ version banner), $other more are elsewhere (kpms/, docs):"
+        else
+            echo "  $rel commit(s) change kpimg / kptools (kernel/ tools/ version banner):"
+        fi
+        git -C "$KPREPO" log --format='      %h %ad %s' --date=short "$pin_full..$head" -- kernel tools version banner \
+            | head -n 15
+    else
+        echo
+        echo "  The pinned commit is not in main's history (history rewritten?) - checking main as new."
+    fi
+    if grep -qxF "$head" "$KPM_BROKEN" 2>/dev/null; then
+        tried "You marked KernelPatch ${head:0:8} as broken earlier."
+        echo "        Keeping the known-good ${PINNED_KPM_REF:0:8}. To allow it again, delete its line in:"
+        echo "        $KPM_BROKEN"
+        return 0
+    fi
+    if [ -n "$(suki_bridge_of "$CAND_SHA")" ] && [ "$(kp_bridge_of "$head")" != "$(suki_bridge_of "$CAND_SHA")" ]; then
+        tried "KernelPatch ${head:0:8} has another KPM bridge than SukiSU ${CAND_SHA:0:8}:"
+        diff <(suki_bridge_of "$CAND_SHA") <(kp_bridge_of "$head") | sed -n 's/^</        SukiSU     /p; s/^>/        KernelPatch/p'
+        echo "        Keeping the known-good ${PINNED_KPM_REF:0:8}."
+        return 0
+    fi
+    if ! tc="$(kpm_toolchain)"; then
+        warn "Arm GNU Toolchain 12.2.Rel1 (aarch64-none-elf) is not installed, so KernelPatch"
+        echo "        ${head:0:8} can't be built - the build stays on the known-good ${PINNED_KPM_REF:0:8}."
+        echo "        Install it once (README, \"KernelPatch from source\") and run this again."
+        return 0
+    fi
+    tmp="$(mktemp -d)"; log="$tmp/kpimg-build.log"
+    epoch="$(git -C "$KPREPO" log -1 --format=%ct "$head")"
+    if git -C "$KPREPO" archive "$head" kernel version banner 2>/dev/null | tar -x -C "$tmp" 2>/dev/null \
+       && env -i PATH=/usr/bin:/bin HOME="$HOME" SOURCE_DATE_EPOCH="$epoch" \
+            make -C "$tmp/kernel" -j"$(nproc)" TARGET_COMPILE="$tc" > "$log" 2>&1 \
+       && [ -f "$tmp/kernel/kpimg" ]; then
+        size="$(stat -c %s "$tmp/kernel/kpimg")"
+        KPM_USE="$head"; KPM_NEW=1; KPMC_ARG=" --kpm-commit $head"
+        ok "KernelPatch ${head:0:8} ($(kp_version_of "$head")): kpimg builds here ($size bytes), bridge matches SukiSU."
+        echo "        The build makes kpimg + kptools from it (falls back to ${PINNED_KPM_REF:0:8} if that fails)."
+    else
+        tried "KernelPatch ${head:0:8}: kpimg does not build here. Last lines:"
+        tail -n 4 "$log" 2>/dev/null | sed 's/^/        /'
+        echo "        Keeping the known-good ${PINNED_KPM_REF:0:8}. Send this output for a look."
+    fi
+    rm -rf "$tmp"
+}
+kpm_report
 
 # ---- 2c. AmneziaWG (android13-5.15 only) ------------------------------------
 # Probes master HEAD with the build's own prepare_amneziawg_src() (copy,
@@ -1170,48 +1306,36 @@ SUSFS_NEW=0
 
 # ---- KPM bridge (SukiSU 3b58d46f+) -------------------------------------------
 # Newer SukiSU talks to KernelPatch over a kernel-to-kernel bridge
-# (kernel/extension/kpm/bridge.h). Only the pinned KernelPatch has it, and both
-# sides must use the same protocol and ABI number (KPM_NEXT_BRIDGE in
-# kernel_builder.py) - KernelPatch refuses any other ABI number.
-# The build checks the same thing before compiling; this just says it early.
+# (kernel/extension/kpm/bridge.h). Both sides must use the same magic words and
+# ABI number - KernelPatch refuses any other ABI number. The KernelPatch side is
+# read from kernel/patch/sukisu/supercall.h of the commit the build will use
+# (KPM_USE: the pin, or --kpm-commit from 2b). The build checks the same thing
+# before compiling; this just says it early.
 KPM_ARG=""
 kpm_bridge_report() {
-    local hdrfile out
+    local have want
     hdr "KPM bridge (SukiSU kernel/extension/kpm/bridge.h)"
-    hdrfile="$(git -C "$SUKI" show "$CAND_SHA:kernel/extension/kpm/bridge.h" 2>/dev/null)"
-    if [ -z "$hdrfile" ]; then
+    have="$(suki_bridge_of "$CAND_SHA")"
+    if [ -z "$(git -C "$SUKI" show "$CAND_SHA:kernel/extension/kpm/bridge.h" 2>/dev/null)" ]; then
         warn "SukiSU ${CAND_SHA:0:8} is older than the KPM bridge (3b58d46f)."
-        echo "        The pinned KernelPatch $KPM_NEXT_DOT only speaks the bridge, so the"
-        echo "        commands below use --kpm-legacy (KernelPatch 0.13.0)."
-        KPM_ARG=" --kpm-legacy"
+        echo "        Current KernelPatch only speaks the bridge, so the commands below"
+        echo "        use --kpm-legacy (KernelPatch 0.13.0)."
+        KPM_ARG=" --kpm-legacy"; KPMC_ARG=""; KPM_NEW=0; KPM_USE="$PINNED_KPM_REF"
         return 0
     fi
-    out="$(BRIDGE_H="$hdrfile" python3 - "$BUILDER_DIR/kernel_builder.py" <<'PYEOF'
-import ast, os, re, sys
-want = None
-for node in ast.parse(open(sys.argv[1]).read()).body:
-    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "KPM_NEXT_BRIDGE" for t in node.targets):
-        want = ast.literal_eval(node.value)
-if not want:
-    print("NOPIN"); sys.exit(0)
-have = dict(re.findall(r"^#define\s+(SUKISU_KPM_\w+)\s+(\S+)", os.environ["BRIDGE_H"], re.M))
-bad = [f"{k}: SukiSU {have.get(k, 'missing')}, KernelPatch pin {v}" for k, v in want.items() if have.get(k) != v]
-print("OK" if not bad else "DIFF " + "; ".join(bad))
-PYEOF
-)"
-    case "$out" in
-        OK)
-            ok "SukiSU ${CAND_SHA:0:8} uses the KPM bridge - matches the pinned KernelPatch." ;;
-        NOPIN)
-            bad "SukiSU ${CAND_SHA:0:8} needs the KPM bridge, but kernel_builder.py has no KPM_NEXT_BRIDGE."
-            echo "        This kernel_builder.py is too old for this SukiSU."
-            VERDICT="STOP" ;;
-        *)
-            bad "SukiSU changed the KPM bridge - it no longer matches the pinned KernelPatch."
-            echo "        ${out#DIFF }"
-            echo "        KPM_NEXT_* in kernel_builder.py must move to a matching KernelPatch first."
-            VERDICT="STOP" ;;
-    esac
+    want="$( [ -n "$KPREPO" ] && kp_bridge_of "$KPM_USE")"
+    if [ -z "$want" ]; then
+        warn "Could not read the bridge of KernelPatch ${KPM_USE:0:8} (repo not reachable) - the build checks it."
+        return 0
+    fi
+    if [ "$have" = "$want" ]; then
+        ok "SukiSU ${CAND_SHA:0:8} and KernelPatch ${KPM_USE:0:8} use the same KPM bridge ($(printf '%s\n' "$have" | sed -n 's/^SUKISU_KPM_ABI_VERSION /ABI /p'))."
+    else
+        bad "SukiSU ${CAND_SHA:0:8} and KernelPatch ${KPM_USE:0:8} use different KPM bridges:"
+        diff <(printf '%s\n' "$have") <(printf '%s\n' "$want") | sed -n 's/^</        SukiSU     /p; s/^>/        KernelPatch/p'
+        echo "        A KernelPatch made for this bridge is needed (see the KernelPatch section above)."
+        VERDICT="STOP"
+    fi
 }
 kpm_bridge_report
 
@@ -1276,7 +1400,7 @@ if [ "$VERDICT" = "STOP" ]; then
     exit 1
 fi
 
-if [ "$KSU_NEW" = 0 ] && [ "$SUSFS_NEW" = 0 ] && [ "$AWG_NEW" = 0 ]; then
+if [ "$KSU_NEW" = 0 ] && [ "$SUSFS_NEW" = 0 ] && [ "$AWG_NEW" = 0 ] && [ "$KPM_NEW" = 0 ]; then
     ok "Nothing new since the last build (${PIN_SHA:0:8} / $(short_susfs "$SUSFS_USE")). You're up to date."
     echo
     echo "  Rebuild command, if you need it (new kernel sub_level etc.):"
@@ -1293,6 +1417,8 @@ else
         echo "        (new SukiSU, susfs stays on $(short_susfs "$SUSFS_USE") - newer susfs ${SUSFS_HEAD:0:8} doesn't fit yet)"
     [ "$AWG_NEW" = 1 ] && [ "$KSU_NEW" = 0 ] && [ "$SUSFS_NEW" = 0 ] && \
         echo "        (only AmneziaWG is new: ${AWG_USE:0:8}, $AWG_VER)"
+    [ "$KPM_NEW" = 1 ] && [ "$KSU_NEW" = 0 ] && [ "$SUSFS_NEW" = 0 ] && [ "$AWG_NEW" = 0 ] && \
+        echo "        (only KernelPatch is new: ${KPM_USE:0:8})"
 fi
 # AmneziaWG is on by default in build-kernel.sh; the flag only moves the commit.
 AWG_ARG=""
@@ -1306,13 +1432,14 @@ fi
 echo
 echo "  ${C}./build-kernel.sh ${EXTRA}--ksu-commit $CAND_SHA \\"
 echo "    --susfs-commit $SUSFS_USE \\"
-echo "    --ksu-version-code $CAND_CODE${KPM_ARG}${AWG_ARG}${N}"
+echo "    --ksu-version-code $CAND_CODE${KPM_ARG}${AWG_ARG}${KPMC_ARG}${N}"
 echo
 echo "  $MENU"
 
-if [ "$KSU_NEW" = 1 ] || [ "$SUSFS_NEW" = 1 ] || [ "$AWG_NEW" = 1 ]; then
+if [ "$KSU_NEW" = 1 ] || [ "$SUSFS_NEW" = 1 ] || [ "$AWG_NEW" = 1 ] || [ "$KPM_NEW" = 1 ]; then
+    # 5th/6th field: AmneziaWG / KernelPatch sha, "-" = none (older files have 5 fields)
     [ "$CAND_CODE" != "<manager version>" ] && \
-        echo "$CAND_SHA $SUSFS_USE $CAND_CODE $(date +%F) $AWG_USE" > "$PENDING"
+        echo "$CAND_SHA $SUSFS_USE $CAND_CODE $(date +%F) ${AWG_USE:--} $([ "$KPM_NEW" = 1 ] && echo "$KPM_USE" || echo -)" > "$PENDING"
     echo
     echo "  Before flashing:"
     echo "   1. Manager: install the SukiSU Manager for commit ${CAND_SHA:0:8} and"
@@ -1327,11 +1454,20 @@ if [ "$KSU_NEW" = 1 ] || [ "$SUSFS_NEW" = 1 ] || [ "$AWG_NEW" = 1 ]; then
     fi
     if [ -z "$KPM_ARG" ]; then
         echo "        kpm_bridge                 -> applied"
-        echo "        kpm_image_patch            -> applied (KPM_NEXT kptools $(sed -n 's/^KPM_NEXT_TOOLS_REF = "\([0-9a-f]\{12\}\).*/\1/p' "$BUILDER_DIR/kernel_builder.py") + kpimg $(sed -n 's/^KPM_NEXT_KPIMG_REF = "\([0-9a-f]\{12\}\).*/\1/p' "$BUILDER_DIR/kernel_builder.py") ($KPM_NEXT_VER))"
+        if [ "$KPM_NEW" = 1 ]; then
+            echo "        kpm_image_patch            -> applied (KernelPatch ${KPM_USE:0:12} built from source ..."
+            echo "                                      - NOT \"FALLBACK\", that means the known-good kpimg was used)"
+        else
+            echo "        kpm_image_patch            -> applied (KernelPatch ${PINNED_KPM_REF:0:12} kpimg from the repo ...)"
+        fi
         echo "      After boot: su -c '/data/adb/ksud kpm version' must print a number, not an error."
     fi
     echo "   3. After it boots: manager shows ${CAND_CODE}-${MAIN_UAPI} for both, check-features.sh is clean."
     echo "   4. Run ${B}./check-release.sh${N} again - it will ask if this build works."
     echo "      Answer 1 and it saves these values into config.py, commits"
     echo "      config.py and pushes main by itself. Then release as v${CAND_CODE}."
+    if [ "$KPM_NEW" = 1 ]; then
+        echo "      With the new KernelPatch it also moves the kpimg this build made"
+        echo "      (kpimg-${KPM_USE:0:7} next to PATCH_STATUS.json) into kpm/ and commits it too."
+    fi
 fi

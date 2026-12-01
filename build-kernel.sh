@@ -96,6 +96,7 @@ LOGFILE="$HOME/build-$(date +%Y%m%d-%H%M%S).log"
 KSU_COMMIT=""
 SUSFS_COMMIT=""
 AMNEZIAWG_COMMIT=""
+KPM_COMMIT=""
 NO_HIDE_STUFF=""
 NO_PIDS=""
 while [ "$#" -gt 0 ]; do
@@ -140,9 +141,22 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --kpm-next)
-            # The pinned KernelPatch (kptools + kpimg, KPM_NEXT_* in
-            # kernel_builder.py) is the default since 2026-10-26. Kept so old
-            # commands still work.
+            # The pinned KernelPatch (DEFAULT_KPM_REF in config.py) is the
+            # default since 2026-10-26. Kept so old commands still work.
+            shift
+            ;;
+        --kpm-commit)
+            # KernelPatch (SukiSU_KernelPatch_patch) commit, full 40-char SHA.
+            # Empty = DEFAULT_KPM_REF in config.py (kpimg kept in the repo).
+            # Any other commit: kpimg + kptools built from source (needs the
+            # Arm GNU Toolchain 12.2.Rel1, see README); if that fails the
+            # build falls back to the known-good one and says so.
+            # check-release.sh prints this when a newer KernelPatch fits.
+            KPM_COMMIT="$2"
+            shift 2
+            ;;
+        --kpm-commit=*)
+            KPM_COMMIT="${1#--kpm-commit=}"
             shift
             ;;
         --kpm-legacy)
@@ -180,7 +194,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         *)
             echo "Unknown argument: $1"
-            echo "Usage: $0 [--ksu-commit <tag|commit|branch>] [--susfs-commit <commit|branch=commit,...|latest>] [--ksu-version-code <N>] [--no-hide-stuff] [--no-ath9k] [--no-amneziawg] [--amneziawg-commit <sha>] [--no-pids] [--kpm-legacy]"
+            echo "Usage: $0 [--ksu-commit <tag|commit|branch>] [--susfs-commit <commit|branch=commit,...|latest>] [--ksu-version-code <N>] [--no-hide-stuff] [--no-ath9k] [--no-amneziawg] [--amneziawg-commit <sha>] [--kpm-commit <sha>] [--no-pids] [--kpm-legacy]"
             echo "Without pin flags, the known-good pins from .github/workflows/scripts/config.py are used."
             exit 1
             ;;
@@ -467,6 +481,7 @@ for key, entries in data.items():
         [ -n "$ATH9K" ] && EXTRA_ARGS+=(--ath9k)
         [ -n "$AMNEZIAWG" ] && EXTRA_ARGS+=(--amneziawg)
         [ -n "$AMNEZIAWG_COMMIT" ] && EXTRA_ARGS+=(--amneziawg-commit "$AMNEZIAWG_COMMIT")
+        [ -n "$KPM_COMMIT" ] && EXTRA_ARGS+=(--kpm-commit "$KPM_COMMIT")
         [ -n "$KSU_VERSION_CODE" ] && EXTRA_ARGS+=(--ksu-version-code "$KSU_VERSION_CODE")
         [ -n "$USE_ZRAM" ] && EXTRA_ARGS+=(--zram)
         [ -z "$USE_MGLRU" ] && EXTRA_ARGS+=(--no-mglru)
@@ -546,7 +561,7 @@ echo "  OS Patch: $OS_PATCH"
 if [ -n "$KPM_LEGACY" ]; then
     echo "  KPM: KernelPatch 0.13.0 (--kpm-legacy, SukiSU 41083 and older only)"
 else
-    echo "  KPM: KernelPatch 0.14.0"
+    echo "  KPM: KernelPatch ${KPM_COMMIT:-known-good from config.py}${KPM_COMMIT:+ (built from source, falls back to the known-good one)}"
 fi
 if [ -n "$AMNEZIAWG" ]; then
     echo "  AmneziaWG: ON (built in)${AMNEZIAWG_COMMIT:+, commit $AMNEZIAWG_COMMIT}"
@@ -565,6 +580,7 @@ EXTRA_ARGS=()
 [ -n "$ATH9K" ] && EXTRA_ARGS+=(--ath9k)
 [ -n "$AMNEZIAWG" ] && EXTRA_ARGS+=(--amneziawg)
 [ -n "$AMNEZIAWG_COMMIT" ] && EXTRA_ARGS+=(--amneziawg-commit "$AMNEZIAWG_COMMIT")
+[ -n "$KPM_COMMIT" ] && EXTRA_ARGS+=(--kpm-commit "$KPM_COMMIT")
 [ -n "$KSU_VERSION_CODE" ] && EXTRA_ARGS+=(--ksu-version-code "$KSU_VERSION_CODE")
 [ -n "$USE_ZRAM" ] && EXTRA_ARGS+=(--zram)
 [ -z "$USE_MGLRU" ] && EXTRA_ARGS+=(--no-mglru)

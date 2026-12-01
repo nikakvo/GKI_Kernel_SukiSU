@@ -131,6 +131,11 @@ jobs:
                         "Kernel Build has no field for it (GitHub allows 25), so it builds "
                         "the AmneziaWG pin from config.py until that is moved.")
                   print()
+              if "--kpm-commit" in flags:
+                  print(f"Newer KernelPatch fits too (`{flags['--kpm-commit']}`). Kernel Build has "
+                        "no field for it and no toolchain to build kpimg, so it builds the "
+                        "KernelPatch pin from config.py until that is moved.")
+                  print()
               if "--kpm-legacy" in flags:
                   print("This SukiSU needs the old KPM patcher (`--kpm-legacy`), which Kernel "
                         "Build cannot do - build it locally with build-kernel.sh.")

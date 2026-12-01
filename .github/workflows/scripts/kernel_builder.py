@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from config import (BuildConfig, KSU_REPO_CONFIG, SUSFS_REPO_CONFIG, SUKISU_PATCH_REPO_CONFIG,
                    SUKISU_FORGEJO, forgejo_raw_url,
                    DEFAULT_KSU_REF, SUSFS_UPSTREAM_URL, SUSFS_BRANCH_REPOS,
+                   DEFAULT_KPM_REF, DEFAULT_KPM_KPIMG_SHA256,
                    ANYKERNEL_CONFIG, KERNEL_PATCHES_CONFIG, BBG_CONFIG, TOOLCHAIN_CONFIG,
                    LEGACY_FIXES, OP8E_PATCH_URL)
 
@@ -49,8 +50,8 @@ KPM_PATCH_URL = forgejo_raw_url("SukiSU_Patch", KPM_PATCH_REF, "kpm/patch_linux"
 #   kpimg   SukiSU_patch 1dface3 (compile time 21:46:21 Oct 25 2026, d09)
 #   kptools SukiSU_KernelPatch_patch 40ce8be (preset.h MAP_MAX_SIZE 0x1000 -
 #           the old kptools must not be used with this kpimg)
-# KPM_NEXT_BRIDGE is the bridge both sides were built with; the build checks
-# SukiSU's kernel/extension/kpm/bridge.h against it before compiling.
+# The build checks SukiSU's kernel/extension/kpm/bridge.h against the bridge
+# of the KernelPatch it uses before compiling.
 #
 # 2026-10-28: SukiSU 96ceb4a4 ("kpm: add post-fs-data event loading") moved
 # the bridge to ABI 2 (new optional op 8, event-aware load) and KernelPatch
@@ -70,30 +71,38 @@ KPM_PATCH_URL = forgejo_raw_url("SukiSU_Patch", KPM_PATCH_REF, "kpm/patch_linux"
 # command catalog of a loaded KPM). kpimg eec4578 doesn't know them
 # (`ksud kpm host` printed "unknown"); KernelPatch 61a0b98 ("expose module
 # command catalogs to the host") added them. Magic words, ABI 2, preset.h and
-# the version (e00) are unchanged, so KPM_NEXT_BRIDGE stays.
+# the version (e00) were unchanged.
 # Since 2026-10-28 new kpimg builds are no longer committed to SukiSU_Patch
 # kpm/; they are only release assets of the `kpm-ci` pre-release on Forgejo
 # SukiSU_KernelPatch_patch, re-uploaded in place without moving the tag. So
-# the kpimg is now kept in this repository (kpm/kpimg-<ref>, sha256 pinned)
-# and nothing is downloaded:
-#   kpimg   kpm-ci asset uploaded 2026-11-27, compile time 10:38:15 Nov 27
-#           2026 UTC = commit time of 61a0b98, e00
-#   kptools SukiSU_KernelPatch_patch 61a0b98 (tools/ differs from 1c5b608
-#           only by the revert of #321)
-# Previous pair (v41097..v35114, ABI 2, e00): kpimg SukiSU_patch eec4578
-# (sha256 14fc6564...), kptools 1c5b608.
-KPM_NEXT_KPIMG_REF = "61a0b98d28d6ef3bf8a4e0dde3cc3af058b01256"   # KernelPatch commit the kpimg was built from
-KPM_NEXT_KPIMG_SHA256 = "17628747cb6d6f5f8fe70f5cfa733f5089ae090688643f2917357e661ce3c45c"
-KPM_NEXT_KPIMG_FILE = Path(__file__).parent / "kpm" / f"kpimg-{KPM_NEXT_KPIMG_REF[:7]}"
-KPM_NEXT_TOOLS_REPO = f"{SUKISU_FORGEJO}/SukiSU_KernelPatch_patch.git"
-KPM_NEXT_TOOLS_REF = "61a0b98d28d6ef3bf8a4e0dde3cc3af058b01256"
-KPM_NEXT_VERSION = "e00"   # KernelPatch 0.14.0: kptools -v and the kpimg must both say this
-KPM_NEXT_BRIDGE = {
-    "SUKISU_KPM_SUPERCALL_MAGIC": "0x53554b504d000002UL",
-    "SUKISU_KPM_SUPERCALL_MAGIC2": "0x4b504d4252494447UL",
-    "SUKISU_KPM_SUPERCALL_MAGIC3": "0x53554b494e544552UL",
-    "SUKISU_KPM_ABI_VERSION": "2",
-}
+# the kpimg is kept in this repository (kpm/kpimg-<ref7>, sha256 pinned).
+# v35122 used kpimg 61a0b98 = kpm-ci asset of 2026-11-27 (compile time
+# 10:38:15 Nov 27 2026 UTC = commit time), kptools 61a0b98.
+#
+# 2026-12-01: KernelPatch moves faster than we can copy kpimg files by hand
+# (Forgejo is not reachable from every place we work), so the KernelPatch
+# commit became a pin like SukiSU / susfs / AmneziaWG:
+#   config.py DEFAULT_KPM_REF + DEFAULT_KPM_KPIMG_SHA256 = the known-good
+#     pair: kptools built from that commit + kpm/kpimg-<ref7> from this repo.
+#     Nothing to compile for kpimg, so CI and forks need no extra toolchain.
+#   --kpm-commit <sha> (check-release.sh proposes the newest KernelPatch)
+#     builds kpimg AND kptools from that commit, with the toolchain upstream's
+#     own CI uses (Arm GNU Toolchain 12.2.Rel1, aarch64-none-elf - kpimg must
+#     be built with gcc, see builddev.yml). If that fails (no toolchain,
+#     Forgejo down, compile error, version mismatch) the build falls back to
+#     the known-good pair, says so loudly and marks it in PATCH_STATUS.json.
+#     The kpimg it built is copied next to PATCH_STATUS.json as
+#     kpimg-<ref7>; check-release.sh answer 1 moves it into kpm/.
+# The bridge (magic words + ABI) is read from the KernelPatch source of the
+# commit actually used (kernel/patch/sukisu/supercall.h) and compared with
+# SukiSU's kernel/extension/kpm/bridge.h before the long compile.
+KPM_REPO = f"{SUKISU_FORGEJO}/SukiSU_KernelPatch_patch.git"
+KPM_KPIMG_DIR = Path(__file__).parent / "kpm"
+KPM_SUPERCALL_H = "kernel/patch/sukisu/supercall.h"   # relative to a KernelPatch checkout
+KPM_BRIDGE_KEYS = ("SUKISU_KPM_SUPERCALL_MAGIC", "SUKISU_KPM_SUPERCALL_MAGIC2",
+                   "SUKISU_KPM_SUPERCALL_MAGIC3", "SUKISU_KPM_ABI_VERSION")
+KPM_TOOLCHAIN_NAME = "arm-gnu-toolchain-12.2.rel1-x86_64-aarch64-none-elf"
+KPM_TOOLCHAIN_ID = "12.2.Rel1"   # `aarch64-none-elf-gcc --version` must contain this
 KPM_BRIDGE_H = "KernelSU/kernel/extension/kpm/bridge.h"   # relative to work_dir
 
 # AmneziaWG (WireGuard fork with DPI obfuscation), built in (=y) next to the
@@ -6094,55 +6103,167 @@ CONFIG_CIFS_XATTR=y
 
     @staticmethod
     def _kpm_next() -> bool:
-        """True (pinned kptools + kpimg, KernelPatch KPM_NEXT_VERSION) unless the build
+        """True (KernelPatch from DEFAULT_KPM_REF / --kpm-commit) unless the build
         asks for the legacy 547ae94 patcher: KPM_LEGACY=1, or KPM_NEXT=0."""
         off = ("0", "no", "false")
         if os.environ.get("KPM_LEGACY", "").strip().lower() in ("1", "yes", "true"):
             return False
         return os.environ.get("KPM_NEXT", "1").strip().lower() not in off
 
-    def _build_kpm_next_kptools(self) -> Path:
-        """kptools (x86-64 host) from SukiSU_KernelPatch_patch at
-        KPM_NEXT_TOOLS_REF. Built once per pin and reused (workspace dir
-        named after the commit). Needs gcc + a static libz (zlib1g-dev)."""
-        src = self.workspace / f"kptools-{KPM_NEXT_TOOLS_REF[:12]}"
+    # ---- KernelPatch (KPM): which commit, built from source or known-good ----
+    class _KpmUnavailable(Exception):
+        """The requested KernelPatch commit can't be used - fall back."""
+
+    def _kpm_fetch(self, ref: str) -> Path:
+        """SukiSU_KernelPatch_patch checked out at ref (full SHA) in
+        <workspace>/kernelpatch-<ref12>, reused while HEAD still is ref."""
+        src = self.workspace / f"kernelpatch-{ref[:12]}"
+        def head():
+            r = self._run_cmd(f"git -C {src} rev-parse HEAD", check=False, capture_output=True)
+            return (r.stdout or "").strip()
+        if (src / ".git").is_dir() and head() == ref:
+            return src
+        if src.exists():
+            shutil.rmtree(src)
+        src.mkdir(parents=True)
+        r = self._run_cmd(
+            f"git -C {src} init -q && "
+            f"git -C {src} fetch -q --depth 1 {KPM_REPO} {ref} && "
+            f"git -C {src} checkout -q FETCH_HEAD", check=False)
+        if r.returncode != 0 or head() != ref:
+            raise self._KpmUnavailable(f"could not fetch SukiSU_KernelPatch_patch {ref[:12]} from Forgejo")
+        return src
+
+    @staticmethod
+    def _kpm_source_version(src: Path) -> str:
+        """KernelPatch version the way kptools/kpimg print it (0.14.0 -> "e00")."""
+        text = (src / "version").read_text(errors="replace") if (src / "version").is_file() else ""
+        v = dict(re.findall(r"^#define\s+(MAJOR|MINOR|PATCH)\s+(\d+)", text, re.M))
+        if len(v) != 3:
+            raise KernelBuilder._KpmUnavailable("no MAJOR/MINOR/PATCH in its version file")
+        return f"{(int(v['MAJOR']) << 16) | (int(v['MINOR']) << 8) | int(v['PATCH']):x}"
+
+    @staticmethod
+    def _kpm_dotted(ver: str) -> str:
+        n = int(ver, 16)
+        return f"{n >> 16}.{(n >> 8) & 255}.{n & 255}"
+
+    @staticmethod
+    def _kpm_source_bridge(src: Path) -> dict:
+        """Magic words + ABI the kpimg of this checkout answers on."""
+        h = src / KPM_SUPERCALL_H
+        text = h.read_text(errors="replace") if h.is_file() else ""
+        have = dict(re.findall(r"^#define\s+(SUKISU_KPM_\w+)\s+(\S+)", text, re.M))
+        bridge = {k: have.get(k) for k in KPM_BRIDGE_KEYS}
+        if None in bridge.values():
+            raise KernelBuilder._KpmUnavailable(f"{KPM_SUPERCALL_H} has no complete KPM bridge")
+        return bridge
+
+    def _kpm_build_kptools(self, src: Path, ver: str) -> Path:
+        """kptools (x86-64 host) from the checkout. Needs gcc + zlib1g-dev."""
         kptools = src / "tools/kptools"
         if not kptools.exists():
-            if src.exists():
-                shutil.rmtree(src)
-            src.mkdir(parents=True)
-            r = self._run_cmd(
-                f"git -C {src} init -q && "
-                f"git -C {src} fetch -q --depth 1 {KPM_NEXT_TOOLS_REPO} {KPM_NEXT_TOOLS_REF} && "
-                f"git -C {src} checkout -q FETCH_HEAD", check=False)
-            head = self._run_cmd(f"git -C {src} rev-parse HEAD", check=False,
-                                 capture_output=True)
-            if r.returncode != 0 or (head.stdout or "").strip() != KPM_NEXT_TOOLS_REF:
-                raise RuntimeError(
-                    f"KPM_NEXT: could not fetch SukiSU_KernelPatch_patch "
-                    f"{KPM_NEXT_TOOLS_REF[:12]}. Stopping.")
             r = self._run_cmd(f"make -C {src}/tools -j2 kptools", check=False)
             if r.returncode != 0 or not kptools.exists():
-                raise RuntimeError(
-                    "KPM_NEXT: building kptools failed (needs gcc and zlib1g-dev "
-                    "for the static libz). Stopping.")
-        ver = self._run_cmd(f"{kptools} -v", check=False, capture_output=True)
-        out = (ver.stdout or "") + (ver.stderr or "")
-        if not re.search(rf"\b{KPM_NEXT_VERSION}\b", out):
-            raise RuntimeError(
-                f"KPM_NEXT: kptools reports '{out.strip()}', expected version "
-                f"{KPM_NEXT_VERSION}. Stopping.")
+                raise self._KpmUnavailable("building kptools failed (needs gcc and zlib1g-dev)")
+        r = self._run_cmd(f"{kptools} -v", check=False, capture_output=True)
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        if not re.search(rf"\b{ver}\b", out):
+            raise self._KpmUnavailable(f"kptools reports '{out}', its source says {ver}")
         return kptools
+
+    def _kpm_toolchain(self) -> str:
+        """TARGET_COMPILE prefix of the Arm GNU Toolchain 12.2.Rel1
+        (aarch64-none-elf) - the one upstream's builddev.yml uses. Looked
+        for in $KPM_TOOLCHAIN, then ~/toolchains/<name>. Never downloaded
+        here: README "KernelPatch from source" installs it once, checked
+        against Arm's sha256."""
+        dirs = [os.environ.get("KPM_TOOLCHAIN", "").strip(),
+                str(Path.home() / "toolchains" / KPM_TOOLCHAIN_NAME)]
+        for d in filter(None, dirs):
+            gcc = Path(d) / "bin" / "aarch64-none-elf-gcc"
+            if not gcc.is_file():
+                continue
+            r = self._run_cmd(f"{gcc} --version", check=False, capture_output=True)
+            first = ((r.stdout or "").splitlines() or [""])[0]
+            if KPM_TOOLCHAIN_ID in first:
+                return str(gcc)[:-len("gcc")]
+            logger.warning(f"KPM: {gcc} is '{first}', not Arm GNU Toolchain {KPM_TOOLCHAIN_ID} - not used")
+        raise self._KpmUnavailable(
+            f"Arm GNU Toolchain {KPM_TOOLCHAIN_ID} (aarch64-none-elf) not found in "
+            f"~/toolchains/{KPM_TOOLCHAIN_NAME} or $KPM_TOOLCHAIN (README: KernelPatch from source)")
+
+    def _kpm_build_kpimg(self, src: Path) -> Path:
+        """kpimg from the checkout, from scratch every time (a few seconds).
+        Clean environment, so nothing of the kernel build (CFLAGS, LLVM, ...)
+        leaks in; SOURCE_DATE_EPOCH = commit time, so the compile time
+        `ksud kpm version` prints is the commit time, like upstream's CI."""
+        prefix = self._kpm_toolchain()
+        kdir = src / "kernel"
+        self._run_cmd(f"git -C {src} checkout -q -- kernel version banner && "
+                      f"git -C {src} clean -fdxq -- kernel", check=False)
+        r = self._run_cmd(f"git -C {src} log -1 --format=%ct", check=False, capture_output=True)
+        epoch = (r.stdout or "").strip()
+        jobs = max(1, min(os.cpu_count() or 2, 8))
+        r = self._run_cmd(
+            f"env -i PATH=/usr/bin:/bin HOME=\"$HOME\" SOURCE_DATE_EPOCH={epoch or 0} "
+            f"make -C {kdir} -j{jobs} TARGET_COMPILE={prefix} > {src}/kpimg-build.log 2>&1",
+            check=False)
+        kpimg = kdir / "kpimg"
+        if r.returncode != 0 or not kpimg.is_file() or kpimg.stat().st_size < 65536:
+            tail = ""
+            log = src / "kpimg-build.log"
+            if log.exists():
+                tail = " | ".join(log.read_text(errors="replace").strip().splitlines()[-3:])
+            raise self._KpmUnavailable(f"building kpimg failed (exit {r.returncode}): {tail[:300]}")
+        return kpimg
+
+    def _kpm_prepare(self, want: str):
+        """KernelPatch for this build -> dict(ref, src, kptools, kpimg,
+        version, bridge, built, fallback). want != DEFAULT_KPM_REF: built
+        from source, or None when that is not possible (caller falls back).
+        want == DEFAULT_KPM_REF: kptools from source + kpimg from the repo;
+        any problem there is a hard stop (nothing left to fall back to)."""
+        import hashlib
+        if want != DEFAULT_KPM_REF:
+            src = self._kpm_fetch(want)
+            ver = self._kpm_source_version(src)
+            bridge = self._kpm_source_bridge(src)
+            kptools = self._kpm_build_kptools(src, ver)
+            kpimg = self._kpm_build_kpimg(src)
+            return dict(ref=want, src=src, kptools=kptools, kpimg=kpimg, version=ver,
+                        bridge=bridge, built=True, fallback="",
+                        sha256=hashlib.sha256(kpimg.read_bytes()).hexdigest())
+        try:
+            src = self._kpm_fetch(want)
+            ver = self._kpm_source_version(src)
+            bridge = self._kpm_source_bridge(src)
+            kptools = self._kpm_build_kptools(src, ver)
+        except self._KpmUnavailable as e:
+            self._mark("kpm_image_patch", "failed", f"known-good KernelPatch {want[:12]}: {e}")
+            raise RuntimeError(f"KPM: known-good KernelPatch {want[:12]}: {e}. Stopping.")
+        kpimg = KPM_KPIMG_DIR / f"kpimg-{want[:7]}"
+        digest = hashlib.sha256(kpimg.read_bytes()).hexdigest() if kpimg.is_file() else ""
+        if digest != DEFAULT_KPM_KPIMG_SHA256:
+            self._mark("kpm_image_patch", "failed", f"kpimg sha256 mismatch ({digest[:12] or 'file missing'})")
+            raise RuntimeError(
+                f"KPM: {kpimg} is missing or its sha256 doesn't match DEFAULT_KPM_KPIMG_SHA256 "
+                f"in config.py (got {digest or 'nothing'}). Stopping.")
+        return dict(ref=want, src=src, kptools=kptools, kpimg=kpimg, version=ver,
+                    bridge=bridge, built=False, fallback="", sha256=digest)
 
     def _check_kpm_bridge(self):
         """SukiSU 3b58d46f+ reaches KernelPatch through a kernel-to-kernel bridge
         (kernel/extension/kpm/bridge.h) and has no fallback to the old stub
-        hooks. Checked right after SukiSU is in place, so a wrong mix stops
-        before the long compile instead of shipping a kernel whose KPM is dead:
+        hooks. Runs right after SukiSU is in place, so the KernelPatch to use
+        is settled (fetched, built, checked) before the long compile:
           bridge.h + --kpm-legacy (0.13.0, no bridge)        -> stop
-          bridge.h + default, bridge != KPM_NEXT_BRIDGE      -> stop, pins must move
           no bridge.h + default (kpimg has only the bridge)  -> stop, use --kpm-legacy
-          no bridge.h + --kpm-legacy                         -> old way, fine"""
+          no bridge.h + --kpm-legacy                         -> old way, fine
+          bridge.h + default: --kpm-commit (or DEFAULT_KPM_REF) built and its
+            bridge == SukiSU's -> use it; otherwise fall back to the
+            known-good KernelPatch, which must match, else stop."""
+        self._kpm = None
         if not self.config.use_kpm or self.config.kernel_version == "6.6":
             return
         bridge = self.work_dir / KPM_BRIDGE_H
@@ -6151,10 +6272,9 @@ CONFIG_CIFS_XATTR=y
             if nxt:
                 self._mark("kpm_bridge", "failed", "SukiSU has no bridge.h, the pinned kpimg needs it (use --kpm-legacy)")
                 raise RuntimeError(
-                    f"KPM: the pinned KernelPatch (kpimg {KPM_NEXT_KPIMG_REF[:7]}) "
-                    f"only speaks the new KPM bridge, but this SukiSU has no "
-                    f"kernel/extension/kpm/bridge.h (older than 3b58d46f). KPM would not "
-                    f"work. Build this SukiSU with --kpm-legacy. Stopping.")
+                    "KPM: current KernelPatch only speaks the new KPM bridge, but this "
+                    "SukiSU has no kernel/extension/kpm/bridge.h (older than 3b58d46f). "
+                    "KPM would not work. Build this SukiSU with --kpm-legacy. Stopping.")
             self._mark("kpm_bridge", "skipped", "older SukiSU, no bridge - legacy patcher (--kpm-legacy)")
             return
         if not nxt:
@@ -6166,47 +6286,68 @@ CONFIG_CIFS_XATTR=y
                 f"Build without --kpm-legacy. Stopping.")
         text = bridge.read_text(errors="replace")
         have = dict(re.findall(r"^#define\s+(SUKISU_KPM_\w+)\s+(\S+)", text, re.M))
-        diff = [f"{k}: SukiSU {have.get(k, 'missing')}, pinned {v}"
-                for k, v in KPM_NEXT_BRIDGE.items() if have.get(k) != v]
-        if diff:
-            self._mark("kpm_bridge", "failed", "; ".join(diff))
-            raise RuntimeError(
-                "KPM: SukiSU's KPM bridge does not match the pinned "
-                "KernelPatch (" + "; ".join(diff) + "). KPM_NEXT_* must move to a "
-                "KernelPatch built for this bridge. Stopping.")
-        logger.info(f"KPM: SukiSU bridge matches KernelPatch kpimg {KPM_NEXT_KPIMG_REF[:7]} "
-                    f"(ABI {KPM_NEXT_BRIDGE['SUKISU_KPM_ABI_VERSION']})")
-        self._mark("kpm_bridge", "applied",
-                   f"bridge ABI {KPM_NEXT_BRIDGE['SUKISU_KPM_ABI_VERSION']} = kpimg {KPM_NEXT_KPIMG_REF[:12]}")
+
+        def mismatch(kp):
+            return [f"{k}: SukiSU {have.get(k, 'missing')}, KernelPatch {kp['bridge'][k]}"
+                    for k in KPM_BRIDGE_KEYS if have.get(k) != kp["bridge"][k]]
+
+        want = (self.config.kpm_commit or DEFAULT_KPM_REF).strip().lower()
+        kp, why = None, ""
+        if want != DEFAULT_KPM_REF:
+            logger.info(f"KPM: building KernelPatch {want[:12]} from source (kpimg + kptools)")
+            try:
+                kp = self._kpm_prepare(want)
+                diff = mismatch(kp)
+                if diff:
+                    kp, why = None, "bridge differs from SukiSU (" + "; ".join(diff) + ")"
+            except self._KpmUnavailable as e:
+                why = str(e)
+            if kp is None:
+                logger.warning("=" * 70)
+                logger.warning(f"KPM FALLBACK: KernelPatch {want[:12]} can't be used: {why}")
+                logger.warning(f"KPM FALLBACK: using the known-good KernelPatch {DEFAULT_KPM_REF[:12]} "
+                               f"(kpimg from the repo) instead")
+                logger.warning("=" * 70)
+        if kp is None:
+            kp = self._kpm_prepare(DEFAULT_KPM_REF)
+            kp["fallback"] = f"{want[:12]} not used: {why}" if why else ""
+            diff = mismatch(kp)
+            if diff:
+                self._mark("kpm_bridge", "failed", "; ".join(diff))
+                raise RuntimeError(
+                    "KPM: SukiSU's KPM bridge does not match the known-good KernelPatch "
+                    f"{DEFAULT_KPM_REF[:12]} (" + "; ".join(diff) + "). Build with "
+                    "--kpm-commit <a KernelPatch commit made for this bridge>. Stopping.")
+        self._kpm = kp
+        abi = kp["bridge"]["SUKISU_KPM_ABI_VERSION"]
+        logger.info(f"KPM: SukiSU bridge matches KernelPatch {kp['ref'][:12]} "
+                    f"({self._kpm_dotted(kp['version'])}, ABI {abi}, kpimg "
+                    f"{'built from source' if kp['built'] else 'from the repo'})")
+        self._mark("kpm_bridge", "applied", f"bridge ABI {abi} = KernelPatch {kp['ref'][:12]}")
 
     def _patch_kpm_image_next(self, image_dir: Path):
-        """KPM_NEXT path of patch_kpm_image(): same result as SukiSU_patch's
-        patch_linux, done with a pinned kptools + pinned kpimg (see the
-        KPM_NEXT_* constants at the top of this file for why)."""
-        import hashlib
-        logger.info(f"KPM_NEXT: KernelPatch {KPM_NEXT_VERSION} - kpimg "
-                    f"{KPM_NEXT_KPIMG_FILE.name}, kptools SukiSU_KernelPatch_patch "
-                    f"{KPM_NEXT_TOOLS_REF[:12]}")
-        kptools = self._build_kpm_next_kptools()
+        """Default path of patch_kpm_image(): kptools -p with the KernelPatch
+        _check_kpm_bridge() settled on (same result as SukiSU_patch's
+        patch_linux, see the KPM constants at the top of this file)."""
+        kp = getattr(self, "_kpm", None)
+        if kp is None:
+            self._mark("kpm_image_patch", "failed", "no KernelPatch prepared (bridge check did not run)")
+            raise RuntimeError("KPM: no KernelPatch was prepared before the compile. Stopping.")
+        ver, ref = kp["version"], kp["ref"]
+        how = "built from source" if kp["built"] else "kpimg from the repo"
+        logger.info(f"KPM: KernelPatch {self._kpm_dotted(ver)} ({ver}) {ref[:12]}, {how}")
         kpimg = image_dir / "kpimg"
         oimage = image_dir / "oImage"
         for f in (kpimg, oimage):
             if f.exists():
                 f.unlink()
-        if KPM_NEXT_KPIMG_FILE.is_file():
-            shutil.copyfile(KPM_NEXT_KPIMG_FILE, kpimg)
-        digest = hashlib.sha256(kpimg.read_bytes()).hexdigest() if kpimg.exists() else ""
-        if digest != KPM_NEXT_KPIMG_SHA256:
-            self._mark("kpm_image_patch", "failed", f"kpimg sha256 mismatch ({digest[:12] or 'file missing'})")
-            raise RuntimeError(
-                f"KPM_NEXT: kpimg {KPM_NEXT_KPIMG_FILE} is missing or its sha256 "
-                f"doesn't match (got {digest or 'nothing'}). Stopping.")
+        shutil.copyfile(kp["kpimg"], kpimg)
         image = image_dir / "Image"
         in_size = image.stat().st_size
         # kptools can print raw bytes on a bad Image, so go through a file
         # instead of capture_output (text mode would crash on decoding).
         log = image_dir / "kptools.log"
-        r = self._run_cmd(f"{kptools} -p -s 123 -i Image -k kpimg -o oImage > kptools.log 2>&1",
+        r = self._run_cmd(f"{kp['kptools']} -p -s 123 -i Image -k kpimg -o oImage > kptools.log 2>&1",
                           check=False)
         out = log.read_text(errors="replace") if log.exists() else ""
         for line in out.splitlines():
@@ -6218,20 +6359,29 @@ CONFIG_CIFS_XATTR=y
             problems.append("no oImage")
         elif oimage.stat().st_size <= in_size:
             problems.append(f"oImage ({oimage.stat().st_size}) not larger than Image ({in_size})")
-        for marker in (f"kpimg version: {KPM_NEXT_VERSION}", "kpimg config: android", "patch done"):
+        for marker in (f"kpimg version: {ver}", "kpimg config: android", "patch done"):
             if marker not in out:
                 problems.append(f"'{marker}' missing from the kptools log")
         if problems:
-            self._mark("kpm_image_patch", "failed", "KPM_NEXT: " + "; ".join(problems))
+            self._mark("kpm_image_patch", "failed", "KPM: " + "; ".join(problems))
             raise RuntimeError(
-                "KPM_NEXT: patching the Image failed (" + "; ".join(problems) +
+                "KPM: patching the Image failed (" + "; ".join(problems) +
                 "). The kernel would not boot or would ship without KPM. Stopping.")
         kpimg.unlink()
         self._run_cmd("mv oImage Image", check=False)
-        logger.info(f"KPM_NEXT: Image patched with KernelPatch {KPM_NEXT_VERSION}")
-        self._mark("kpm_image_patch", "applied",
-                   f"KPM_NEXT kptools {KPM_NEXT_TOOLS_REF[:12]} + kpimg "
-                   f"{KPM_NEXT_KPIMG_REF[:12]} ({KPM_NEXT_VERSION})")
+        logger.info(f"KPM: Image patched with KernelPatch {self._kpm_dotted(ver)} {ref[:12]}")
+        # The detail is read back by check-release.sh (answer 1): keep
+        # "built from source" / "FALLBACK" and "kpimg sha256 <64 hex>" in it.
+        detail = f"KernelPatch {ref[:12]} {how} ({ver}), kpimg sha256 {kp['sha256']}"
+        if kp["built"]:
+            # next to PATCH_STATUS.json, so check-release.sh can move the
+            # tested kpimg into the repository as the new known-good one
+            keep = self.work_dir / f"kpimg-{ref[:7]}"
+            shutil.copyfile(kp["kpimg"], keep)
+            logger.info(f"KPM: built kpimg kept as {keep}")
+        if kp["fallback"]:
+            detail = f"FALLBACK to known-good {detail} - {kp['fallback']}"
+        self._mark("kpm_image_patch", "applied", detail)
 
     def prepare_boot_images(self) -> list:
         logger.info("=== Preparing boot images ===")
