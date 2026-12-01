@@ -97,7 +97,19 @@ row() {  # row <status> <label> <detail>
 for d in /data/local/tmp "$TMPDIR" /tmp .; do
     [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ] && { CFG="$d/.gki_config.$$"; break; }
 done
-trap 'rm -f "$CFG"' EXIT INT TERM
+USB_TMP_GADGET=; USB_TMP_FILE=
+usb_cleanup_() {
+    if [ -n "$USB_TMP_GADGET" ] && [ -d "$USB_TMP_GADGET" ]; then
+        _lf="$USB_TMP_GADGET/functions/mass_storage.gkichk/lun.0/file"
+        [ -e "$_lf" ] && echo > "$_lf" 2>/dev/null
+        rmdir "$USB_TMP_GADGET/functions/mass_storage.gkichk" 2>/dev/null
+        rmdir "$USB_TMP_GADGET" 2>/dev/null
+    fi
+    [ -n "$USB_TMP_FILE" ] && rm -f "$USB_TMP_FILE"
+}
+cleanup_() { rm -f "$CFG"; usb_cleanup_; }
+trap cleanup_ EXIT
+trap 'cleanup_; exit 130' INT TERM
 
 if [ -r /proc/config.gz ] && zcat /proc/config.gz > "$CFG" 2>/dev/null && [ -s "$CFG" ]; then
     HAVE_CFG=1
@@ -260,11 +272,20 @@ if cfg_is CONFIG_KPM y && [ -x "$KSUD" ] && [ "$(id -u)" = 0 ]; then
     [ -n "$KP_VER" ] && KP_DOT="$((KP_VER / 65536)).$(((KP_VER / 256) % 256)).$((KP_VER % 256))"
 fi
 
+# Where KernelPatch runs, as SukiSU's ksud reports it (newer ksud only):
+# "boot" = kpimg patched into the boot image. Empty = this ksud has no
+# "kpm host" command, so nothing is shown.
+KP_HOST=
+if [ -n "$KP_RAW" ]; then
+    KP_HOST=$("$KSUD" kpm host 2>/dev/null | head -1 | tr -d '[:space:]')
+    case "$KP_HOST" in *[!a-zA-Z0-9_.-]*) KP_HOST= ;; esac
+fi
+
 if cfg_is CONFIG_KPM y; then
     if [ -n "$KP_DOT" ]; then
-        row ok "KPM: KernelPatch $KP_DOT" "CONFIG_KPM=y; ksud kpm version: $KP_RAW"
+        row ok "KPM: KernelPatch $KP_DOT${KP_HOST:+ (host: $KP_HOST)}" "CONFIG_KPM=y; ksud kpm version: $KP_RAW${KP_HOST:+; ksud kpm host: $KP_HOST}"
     elif [ -n "$KP_RAW" ]; then
-        row ok "KPM: KernelPatch" "CONFIG_KPM=y; ksud kpm version: $KP_RAW"
+        row ok "KPM: KernelPatch${KP_HOST:+ (host: $KP_HOST)}" "CONFIG_KPM=y; ksud kpm version: $KP_RAW${KP_HOST:+; ksud kpm host: $KP_HOST}"
     elif [ "$(id -u)" != 0 ] || [ ! -x "$KSUD" ]; then
         row na "KPM (Kernel Patch Module)" \
             "CONFIG_KPM=y; version needs root and $KSUD - not available"
@@ -275,7 +296,8 @@ if cfg_is CONFIG_KPM y; then
     _kn=$([ -x "$KSUD" ] && "$KSUD" kpm num 2>/dev/null | tr -d '[:space:]')
     case "$_kn" in
         ''|*[!0-9]*) ;;
-        *) row ok "KPM: loaded modules" "$_kn KPM(s) loaded (ksud kpm num)" ;;
+        *) _kl=$("$KSUD" kpm list 2>/dev/null | awk 'NF {print $1}' | tr '\n' ' ' | sed 's/ $//')
+           row ok "KPM: loaded modules" "$_kn KPM(s) loaded (ksud kpm num)${_kl:+: $_kl}" ;;
     esac
 else
     row off "KPM (Kernel Patch Module)" "CONFIG_KPM not enabled in this build"
@@ -625,6 +647,82 @@ elif [ "$_ath" = y ]; then
         "CONFIG_ATH9K_HTC=y - must be =m; built-in kills the internal WiFi"
 else
     row off "ath9k_htc (TL-WN722N v1)" "built without --ath9k"
+fi
+
+# ------------------------------------------------------ USB mass storage
+#
+# Both checks use a throw-away gadget of their own in configfs, never bound
+# to the USB port, so the active USB connection (adb, MTP, PhoneDrive) is
+# not touched. The backing file is sparse: 3 GB in name, no space used.
+
+head_ "USB mass storage (PhoneDrive)"
+
+_msym=$(cfg CONFIG_USB_CONFIGFS_MASS_STORAGE 2>/dev/null)
+_cfs=$(awk '$3 == "configfs" {print $2; exit}' /proc/mounts 2>/dev/null)
+if [ "$_msym" != y ]; then
+    row off "CD-ROM size / forced eject" "CONFIG_USB_CONFIGFS_MASS_STORAGE is not y"
+elif [ "$(id -u)" != 0 ] || [ -z "$_cfs" ] || [ ! -d "$_cfs/usb_gadget" ]; then
+    row na "USB CD-ROM without the 2.36 GB limit" \
+        "needs root and configfs (usb_gadget) - not available here"
+    row na "USB forced eject" "needs root and configfs (usb_gadget) - not available here"
+else
+    USB_TMP_GADGET="$_cfs/usb_gadget/gkichk_$$"
+    _lun="$USB_TMP_GADGET/functions/mass_storage.gkichk/lun.0"
+    if mkdir "$USB_TMP_GADGET" 2>/dev/null &&
+       mkdir "$USB_TMP_GADGET/functions/mass_storage.gkichk" 2>/dev/null &&
+       [ -d "$_lun" ]; then
+        # forced eject: the configfs attribute exists only with the backport
+        _fe=0; [ -e "$_lun/forced_eject" ] && _fe=1
+
+        USB_TMP_FILE="$(dirname "$CFG")/.gkichk_cd_$$.iso"
+        rm -f "$USB_TMP_FILE"
+        if truncate -s 3G "$USB_TMP_FILE" 2>/dev/null ||
+           dd if=/dev/zero of="$USB_TMP_FILE" bs=1 count=0 seek=3221225472 2>/dev/null; then
+            _big0=$(dmesg 2>/dev/null | grep -c 'file too big')
+            echo 1 > "$_lun/cdrom" 2>/dev/null
+            echo 1 > "$_lun/ro" 2>/dev/null
+            if echo "$USB_TMP_FILE" > "$_lun/file" 2>/dev/null &&
+               [ "$(cat "$_lun/file" 2>/dev/null)" = "$USB_TMP_FILE" ]; then
+                _big1=$(dmesg 2>/dev/null | grep -c 'file too big')
+                if [ "$_big1" -gt "$_big0" ]; then
+                    row bad "USB CD-ROM without the 2.36 GB limit" \
+                        "a 3 GB test image was cut: the kernel logged 'file too big' - the old cap is still there"
+                else
+                    row ok "USB CD-ROM without the 2.36 GB limit" \
+                        "a sparse 3 GB test image opened as CD-ROM on a test LUN and the kernel did not cut it (no 'file too big' in dmesg)"
+                fi
+                # forced eject, for real: detach the file through the attribute
+                if [ "$_fe" = 1 ]; then
+                    if echo 1 > "$_lun/forced_eject" 2>/dev/null &&
+                       [ -z "$(cat "$_lun/file" 2>/dev/null)" ]; then
+                        row ok "USB forced eject" \
+                            "lun.0/forced_eject on the test LUN detached the image (lun.0/file is empty afterwards)"
+                    else
+                        row bad "USB forced eject" \
+                            "lun.0/forced_eject exists but writing it did not detach the test image"
+                    fi
+                fi
+            else
+                row na "USB CD-ROM without the 2.36 GB limit" \
+                    "the test LUN refused the sparse test image - cannot judge the size limit"
+                [ "$_fe" = 1 ] && row ok "USB forced eject" \
+                    "lun.0/forced_eject is present (not exercised - the test image did not open)"
+            fi
+        else
+            row na "USB CD-ROM without the 2.36 GB limit" \
+                "could not create a sparse test file next to the config copy"
+            [ "$_fe" = 1 ] && row ok "USB forced eject" \
+                "lun.0/forced_eject is present (not exercised - no test image)"
+        fi
+        [ "$_fe" = 0 ] && row off "USB forced eject" \
+            "no lun.0/forced_eject in configfs - built before the forced eject backport"
+    else
+        row na "USB CD-ROM without the 2.36 GB limit" \
+            "could not create a test mass_storage function in $_cfs/usb_gadget"
+        row na "USB forced eject" \
+            "could not create a test mass_storage function in $_cfs/usb_gadget"
+    fi
+    usb_cleanup_; USB_TMP_GADGET=; USB_TMP_FILE=
 fi
 
 # ------------------------------------------------------------- summary
