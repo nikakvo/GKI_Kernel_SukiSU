@@ -54,7 +54,7 @@ Download the latest build from **[Releases](https://github.com/nikakvo/GKI_Kerne
 
 ### Check what is active
 
-Every release ships **`check-features.sh`** (also in the repo root). It reads the kernel config and the live `/proc` and `/sys` state and prints one line per feature: `OK`, `MISSING` (please report), `NOT BUILT` (off in this build) or `N/A` (can't be checked on the device).
+Every release ships **`check-features.sh`** (also in the repo root). It reads the kernel config and the live `/proc` and `/sys` state, and runs small real tests where it can (a test interface, a test ipset, a test USB CD-ROM on a gadget that is never connected), then prints one line per feature: `OK`, `MISSING` (please report), `NOT BUILT` (off in this build) or `N/A` (can't be checked on the device), each with what it measured.
 
 Copy it out of `/sdcard` first - under `su` the shared storage is invisible or `noexec`. In Termux:
 
@@ -64,7 +64,7 @@ chmod +x ~/check-features.sh
 su -c "$HOME/check-features.sh"
 ```
 
-Add `-v` to see the measured values, or `--no-color` for text to paste into an issue.
+Add `-s` for a short list without the measured values, or `--no-color` for text to paste into an issue.
 
 ---
 

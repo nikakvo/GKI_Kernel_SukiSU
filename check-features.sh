@@ -22,8 +22,9 @@
 #
 # Options:
 #
-#   su -c "./check-features.sh -v"          # show the measured value too
+#   su -c "./check-features.sh -s"          # short: one line per feature
 #   su -c "./check-features.sh --no-color"  # plain text, for pasting
+#   (every line shows what was measured; -v is still accepted)
 #
 # Statuses:
 #   OK        feature is present and active
@@ -33,14 +34,15 @@
 #
 # Exit code is 0 unless something is MISSING.
 
-VERBOSE=0
+VERBOSE=1
 COLOR=1
 set -f   # no globbing: detail strings contain things like "[lz4kd]"
 for a in "$@"; do
     case "$a" in
         -v|--verbose) VERBOSE=1 ;;
+        -s|--short)   VERBOSE=0 ;;
         --no-color)   COLOR=0 ;;
-        -h|--help)    sed -n '3,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)    sed -n '3,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     esac
 done
 
@@ -734,7 +736,7 @@ printf '%sOK %d%s   %sMISSING %d%s   %sNOT BUILT %d%s   %sN/A %d%s\n' \
 
 if [ "$N_BAD" -gt 0 ]; then
     printf '\n%s%d feature(s) expected but not present.%s\n' "$C_BAD" "$N_BAD" "$C_OFF"
-    echo "Re-run with -v for detail, and compare against this build's PATCH_STATUS.json."
+    echo "Compare the detail lines with this build's PATCH_STATUS.json."
     exit 1
 fi
 
