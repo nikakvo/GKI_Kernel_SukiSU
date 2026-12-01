@@ -19,7 +19,7 @@ under the **GNU General Public License v2.0** (GPL-2.0-only).
 
 | Patches | Source |
 |---|---|
-| `bbrv3_*` | [WildKernels/kernel_patches](https://github.com/WildKernels/kernel_patches) — backport of Google's BBRv3 |
+| `bbrv3_*` | [WildKernels/kernel_patches](https://github.com/WildKernels/kernel_patches) — backport of Google's BBRv3 (`bbrv3_android13-5.15-lts.patch` = their android13-5.15-lts variant, commit 56009ac) |
 | `droidspaces_*` | [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS), kABI variants adapted here |
 | `ntsync_*`, `gki_ptrace.patch`, `unicode_bypass_fix_*` | community kernel patches — see the README's Credits |
 | `ath9k_htc_no_mac80211_leds_android13-5.15.patch` | this repository |

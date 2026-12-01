@@ -2403,8 +2403,18 @@ CONFIG_CIFS_XATTR=y
                        "proc_dou8vec_minmax() missing and its prereq patch does not apply")
             return
 
+        # Two variants per branch where WildKernels publishes both: the
+        # plain one (bbrv3_<branch>.patch) and one rebased on the
+        # <branch>-lts tree (bbrv3_<branch>-lts.patch, same code, only the
+        # context differs - e.g. android13-5.15-lts has tcp_min_rcvbuf
+        # moved in sysctl_net_ipv4.c, where the plain patch needs fuzz 3).
+        # The one matching the tree goes first; every fuzz level is tried
+        # on both before the next level, so a clean match always wins.
         main_patch = patch_dir / f"bbrv3_{fb}.patch"
-        if not main_patch.exists():
+        lts_patch = patch_dir / f"bbrv3_{fb}-lts.patch"
+        candidates = [p for p in ((lts_patch, main_patch) if self.is_lts_build
+                                  else (main_patch, lts_patch)) if p.exists()]
+        if not candidates:
             self._chdir(self.work_dir)
             self._mark("bbrv3", "failed", "main patch file missing")
             return
@@ -2428,9 +2438,12 @@ CONFIG_CIFS_XATTR=y
         # branch's source having drifted a line or two around it.
         applied_fuzz = None
         for fuzz in (0, 3):
-            dry_run = self._run_cmd(f"patch -p1 -F {fuzz} --dry-run < {main_patch}", check=False)
-            if dry_run.returncode == 0:
-                applied_fuzz = fuzz
+            for cand in candidates:
+                dry_run = self._run_cmd(f"patch -p1 -F {fuzz} --dry-run < {cand}", check=False)
+                if dry_run.returncode == 0:
+                    applied_fuzz, main_patch = fuzz, cand
+                    break
+            if applied_fuzz is not None:
                 break
         if applied_fuzz is None:
             self._chdir(self.work_dir)
@@ -2460,7 +2473,7 @@ CONFIG_CIFS_XATTR=y
             return
 
         self._bbrv3_applied = True
-        notes = [] if applied_fuzz == 0 else [f"applied with fuzz={applied_fuzz}"]
+        notes = [main_patch.name] + ([] if applied_fuzz == 0 else [f"applied with fuzz={applied_fuzz}"])
         if prereq_note:
             notes.append(prereq_note)
         self._mark("bbrv3", "applied", "; ".join(notes))
