@@ -2783,6 +2783,7 @@ CONFIG_CIFS_XATTR=y
 
         removed_blk_include = self._preprocess_namespace_c_susfs_include()
         android16_applied = self._preprocess_android16_fake_patches()
+        stat_c_note = self._preprocess_stat_c_out_path()
 
         patch_file = common_dir / self.config.get_susfs_patch_filename()
         self._chdir(common_dir)
@@ -2805,7 +2806,85 @@ CONFIG_CIFS_XATTR=y
                 f"may have diverged from what this SUSFS patch expects - "
                 f"check the build log above for rejected hunks."
             )
-        self._mark("susfs", "applied")
+        self._mark("susfs", "applied", stat_c_note)
+
+    # fs/stat.c: Linux 5.15.227 (stable commit d3375e5 "fs/stat.c: avoid
+    # harmless garbage value problem in vfs_statx_path()", in
+    # android13-5.15-lts since the 494211fa merge) added
+    #     if (error)
+    #         goto out_path;
+    # right after vfs_getattr() in vfs_statx(), plus an out_path: label
+    # before path_put(). The susfs 50_ patch hunk that inserts the
+    # SUS_KSTAT block between vfs_getattr() and "stat->mnt_id = ..." was
+    # written for <= 226, so its context no longer matches and the hunk is
+    # rejected (hard stop). Fix: add the two new lines to the hunk's
+    # context in OUR COPY of the patch (common/50_...patch, not the susfs
+    # checkout), right after the vfs_getattr() context line. Result: a
+    # vfs_getattr() error leaves vfs_statx() first (stat is not filled
+    # then, so the SUS_KSTAT check has nothing to do), otherwise the susfs
+    # code runs exactly as before. Only when the kernel has the new lines
+    # exactly once and the patch hunk does not have them yet; anything
+    # else = no-op (older kernels, or a susfs patch already rebased).
+    _STAT_C_GETATTR = "\terror = vfs_getattr(&path, stat, request_mask, flags);\n"
+    _STAT_C_OUT_PATH = "\tif (error)\n\t\tgoto out_path;\n"
+
+    def _preprocess_stat_c_out_path(self) -> str:
+        common_dir = self.work_dir / "common"
+        stat_c = common_dir / "fs/stat.c"
+        patch_file = common_dir / self.config.get_susfs_patch_filename()
+        if not stat_c.exists() or not patch_file.exists():
+            return ""
+        src = stat_c.read_text(errors="surrogateescape")
+        kernel_seq = (self._STAT_C_GETATTR + self._STAT_C_OUT_PATH
+                      + "\tstat->mnt_id = real_mount(path.mnt)->mnt_id;\n")
+        if src.count(kernel_seq) != 1:
+            return ""  # kernel without the 5.15.227 error path
+        ptxt = patch_file.read_text(errors="surrogateescape")
+        start = ptxt.find("diff --git a/fs/stat.c ")
+        if start == -1:
+            return ""
+        end = ptxt.find("\ndiff --git ", start + 1)
+        end = len(ptxt) if end == -1 else end + 1
+        section = ptxt[start:end]
+        ctx_getattr = " " + self._STAT_C_GETATTR
+        ctx_out_path = " \tif (error)\n \t\tgoto out_path;\n"
+        if ctx_getattr + ctx_out_path in section:
+            return ""  # susfs patch already rebased onto 5.15.227
+        if section.count(ctx_getattr) != 1:
+            logger.warning("fs/stat.c: vfs_getattr() context found "
+                           f"{section.count(ctx_getattr)} times in the SUSFS patch - "
+                           "5.15.227 error-path fix NOT applied")
+            return ""
+        pos = section.index(ctx_getattr) + len(ctx_getattr)
+        # The hunk must be the SUS_KSTAT one: susfs lines follow right after.
+        follow = section[pos:pos + 400]
+        if "CONFIG_KSU_SUSFS_SUS_KSTAT" not in follow or not follow.startswith("+"):
+            logger.warning("fs/stat.c: SUSFS hunk after vfs_getattr() looks "
+                           "different than expected - 5.15.227 error-path fix NOT applied")
+            return ""
+        hdr = section.rfind("\n@@ -", 0, pos)
+        if hdr == -1:
+            return ""
+        hdr += 1
+        hdr_end = section.index("\n", hdr)
+        import re as _re
+        m = _re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$", section[hdr:hdr_end])
+        if not m:
+            logger.warning("fs/stat.c: unexpected hunk header in the SUSFS patch - "
+                           "5.15.227 error-path fix NOT applied")
+            return ""
+        o_start, o_len, n_start, n_len, tail = m.groups()
+        o_len = int(o_len or 1) + 2
+        n_len = int(n_len or 1) + 2
+        new_hdr = f"@@ -{o_start},{o_len} +{n_start},{n_len} @@{tail}"
+        new_section = (section[:hdr] + new_hdr + section[hdr_end:pos]
+                       + ctx_out_path + section[pos:])
+        patch_file.write_text(ptxt[:start] + new_section + ptxt[end:],
+                              errors="surrogateescape")
+        logger.info("fs/stat.c: kernel has the 5.15.227 vfs_statx() error path "
+                    "('if (error) goto out_path;') - added it to the SUSFS "
+                    "SUS_KSTAT hunk context (copy in common/ only)")
+        return "fs/stat.c context: 5.15.227 vfs_statx error path"
 
     def _fixup_susfs_exec_c_no_preinit(self, common_dir) -> bool:
         """Newer susfs (3ebb8a6+) wires SukiSU/KernelSU module preinit into
