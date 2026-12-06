@@ -1893,6 +1893,71 @@ CONFIG_CIFS_XATTR=y
         else:
             self._mark("usb_forced_eject", "applied", detail)
 
+    def apply_usb_fhid_cdev_fix(self):
+        """Backports the f_hid rebind fix (upstream 81ebd43cc0d6 "usb: gadget:
+        f_hid: don't call cdev_init while cdev in use" + its -ENOMEM follow-up
+        2c863dbbeac, Cc stable) - not in 5.15.227.
+
+        hidg_bind() re-ran cdev_init() on the cdev embedded in struct f_hidg at
+        every bind. When /dev/hidgN stays open across a UDC unbind/rebind
+        (PhoneDrive's boot keyboard links functions/hid.usb0 and rebinds the
+        UDC; the vendor HAL also rebinds on every cable replug) that
+        re-initialised a cdev still in use -> list corruption / oops. Upstream
+        allocates the cdev with cdev_alloc() at every bind instead.
+
+        struct f_hidg is private to f_hid.c and f_hid is built in
+        (CONFIG_USB_CONFIGFS_F_HID=y): no exported symbol, struct or Kconfig
+        change - KMI unaffected. Skipped with a note when the kernel already
+        carries it (a later 5.15.y stable merge). Soft-fail like the other USB
+        backports: a failure only means the old rebind behaviour stays,
+        visible in PATCH_STATUS.json.
+
+        Also logs whether storage_common.c already takes filesem in
+        fsg_store_nofua() (upstream 450fa94d7a, in 5.15.227 stable) - the
+        nofua-vs-eject race PhoneDrive's Fast writes switch could hit. Nothing
+        to patch there on 5.15.227+.
+        """
+        logger.info("=== Applying USB f_hid cdev rebind fix ===")
+        common = self.work_dir / "common"
+        fhid = common / "drivers/usb/gadget/function/f_hid.c"
+        try:
+            fhid_src = fhid.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            fhid_src = None
+            logger.warning(f"f_hid.c not readable ({e})")
+        if fhid_src is not None and "cdev_alloc()" in fhid_src:
+            logger.info("f_hid.c already allocates its cdev with cdev_alloc() - "
+                        "upstream fix is in this kernel, nothing to patch")
+            self._mark("usb_fhid_cdev", "skipped", "already in the kernel source")
+        else:
+            patch_file = Path(__file__).parent / "patches" / "usb_fhid_cdev_fix.patch"
+            ok, detail = self._apply_patch_with_dry_run(patch_file, common)
+            if not ok:
+                logger.warning(
+                    f"USB f_hid cdev fix not applied ({detail}) - f_hid.c may "
+                    f"have diverged from what this patch expects. The tree was "
+                    f"left untouched; an open /dev/hidgN across a UDC rebind "
+                    f"can still oops."
+                )
+                self._mark("usb_fhid_cdev", "failed", detail)
+            else:
+                self._mark("usb_fhid_cdev", "applied", detail)
+
+        sc = common / "drivers/usb/gadget/function/storage_common.c"
+        try:
+            sc_src = sc.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"ssize_t fsg_store_nofua\(struct fsg_lun \*curlun,\s*"
+                          r"struct rw_semaphore \*filesem", sc_src)
+            if m:
+                logger.info("storage_common.c: fsg_store_nofua() takes filesem "
+                            "(upstream 450fa94d7a is in this kernel)")
+            else:
+                logger.warning("storage_common.c: fsg_store_nofua() does NOT take "
+                               "filesem - kernel older than 5.15.227; writing "
+                               "lun.N/nofua while the image is ejected can race")
+        except OSError as e:
+            logger.warning(f"storage_common.c not readable ({e})")
+
     # NTSync (drivers/misc/ntsync.c) emulates Windows NT synchronization
     # primitives in-kernel - useful for Winlator/Wine. It's mainline as of
     # Linux 6.14, so this backports it via two patches from kernel_patches:
@@ -6638,6 +6703,7 @@ CONFIG_CIFS_XATTR=y
             self.apply_unicode_fix()
             self.apply_usb_cdrom_size_fix()
             self.apply_usb_forced_eject()
+            self.apply_usb_fhid_cdev_fix()
             if self.config.use_ntsync:
                 self.apply_ntsync_patches()
             else:

@@ -22,6 +22,7 @@ DISPLAY_NAMES = {
     "unicode_bypass_fix": "Unicode Bypass Fix",
     "usb_cdrom_size": "USB CD-ROM Size",
     "usb_forced_eject": "USB Forced Eject",
+    "usb_fhid_cdev": "USB HID Rebind Fix",
     "ntsync": "NTSync",
     "susfs": "SUSFS",
     "susfs_kernelsu_integration": "SUSFS<->KSU Integration",

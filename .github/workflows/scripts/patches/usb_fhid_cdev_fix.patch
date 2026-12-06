@@ -1,0 +1,68 @@
+Backport of upstream commits
+81ebd43cc0d6 ("usb: gadget: f_hid: don't call cdev_init while cdev in use",
+Michael Zimmermann, Cc stable) and
+2c863dbbeac ("usb: gadget: f_hid: Add missing error code", Ethan Tidmore)
+to android13-5.15 (5.15.227 f_hid.c). Code identical to upstream; only the
+error label differs (5.15 has fail_free_descs where mainline has
+fail_free_all).
+
+hidg_bind() ran cdev_init() on the cdev embedded in struct f_hidg at every
+bind. With /dev/hidgN still open across a UDC unbind/rebind (PhoneDrive's
+boot keyboard, or the vendor HAL rebinding on cable replug) that
+re-initialised a cdev still in use -> list corruption / oops. The cdev is
+now allocated with cdev_alloc() at every bind; the old one is freed when
+its last user closes the node. f_hidg_open() finds f_hidg through the
+cdev's parent kobject (hidg->dev, set by cdev_device_add()).
+
+KMI: struct f_hidg is private to f_hid.c, f_hid is built in
+(CONFIG_USB_CONFIGFS_F_HID=y), no exported symbol, struct or Kconfig
+changes.
+
+--- a/drivers/usb/gadget/function/f_hid.c
++++ b/drivers/usb/gadget/function/f_hid.c
+@@ -72,7 +72,7 @@
+ 	struct usb_request		*req;
+ 
+ 	struct device			dev;
+-	struct cdev			cdev;
++	struct cdev			*cdev;
+ 	struct usb_function		func;
+ 
+ 	struct usb_ep			*in_ep;
+@@ -554,8 +554,9 @@
+ 
+ static int f_hidg_open(struct inode *inode, struct file *fd)
+ {
++	struct kobject *parent = inode->i_cdev->kobj.parent;
+ 	struct f_hidg *hidg =
+-		container_of(inode->i_cdev, struct f_hidg, cdev);
++		container_of(parent, struct f_hidg, dev.kobj);
+ 
+ 	fd->private_data = hidg;
+ 
+@@ -1000,8 +1001,14 @@
+ 	hidg->req = NULL;
+ 
+ 	/* create char device */
+-	cdev_init(&hidg->cdev, &f_hidg_fops);
+-	status = cdev_device_add(&hidg->cdev, &hidg->dev);
++	hidg->cdev = cdev_alloc();
++	if (!hidg->cdev) {
++		status = -ENOMEM;
++		goto fail_free_descs;
++	}
++	hidg->cdev->ops = &f_hidg_fops;
++
++	status = cdev_device_add(hidg->cdev, &hidg->dev);
+ 	if (status)
+ 		goto fail_free_descs;
+ 
+@@ -1246,7 +1253,7 @@
+ {
+ 	struct f_hidg *hidg = func_to_hidg(f);
+ 
+-	cdev_device_del(&hidg->cdev, &hidg->dev);
++	cdev_device_del(hidg->cdev, &hidg->dev);
+ 
+ 	usb_free_all_descriptors(f);
+ }
