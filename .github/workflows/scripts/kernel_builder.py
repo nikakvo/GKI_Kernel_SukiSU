@@ -2849,6 +2849,7 @@ CONFIG_CIFS_XATTR=y
         removed_blk_include = self._preprocess_namespace_c_susfs_include()
         android16_applied = self._preprocess_android16_fake_patches()
         stat_c_note = self._preprocess_stat_c_out_path()
+        kallsyms_note = self._preprocess_kallsyms_susfs_hide()
 
         patch_file = common_dir / self.config.get_susfs_patch_filename()
         self._chdir(common_dir)
@@ -2871,7 +2872,8 @@ CONFIG_CIFS_XATTR=y
                 f"may have diverged from what this SUSFS patch expects - "
                 f"check the build log above for rejected hunks."
             )
-        self._mark("susfs", "applied", stat_c_note)
+        self._mark("susfs", "applied",
+                   "; ".join(n for n in (stat_c_note, kallsyms_note) if n))
 
     # fs/stat.c: Linux 5.15.227 (stable commit d3375e5 "fs/stat.c: avoid
     # harmless garbage value problem in vfs_statx_path()", in
@@ -2950,6 +2952,151 @@ CONFIG_CIFS_XATTR=y
                     "('if (error) goto out_path;') - added it to the SUSFS "
                     "SUS_KSTAT hunk context (copy in common/ only)")
         return "fs/stat.c context: 5.15.227 vfs_statx error path"
+
+    # scripts/kallsyms.c: susfs b6cd638 ("Refactor
+    # KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS", 2026-12-05) replaced the runtime
+    # /proc/kallsyms prefix filter (kernel/kallsyms.c s_show()) with a fixed
+    # list, ksu_susfs_prefixes[] in scripts/kallsyms.c. With
+    # CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS every kernel symbol whose name
+    # STARTS WITH a list entry is dropped from the kallsyms table at link time
+    # (strncmp(name, entry, strlen(entry))) - gone even for
+    # kallsyms_lookup_name(). Two problems for us:
+    #
+    # 1. The list holds short names that are also prefixes of plain kernel
+    #    symbols. Worst: "g" (a KernelSU variable) - it hides EVERY symbol
+    #    starting with "g" (get_task_mm, get_task_cred, getname, groups_alloc,
+    #    ...). KernelPatch's kpimg resolves those by name at boot -> our first
+    #    b6cd638 build (2026-12-06) bootlooped. Fix: an entry matches only the
+    #    exact name or the name plus a compiler suffix ("<name>.cfi_jt",
+    #    "<name>.llvm.<n>"), which is what the list means.
+    # 2. The list is made for tiann KernelSU: most SukiSU-only names
+    #    (sukisu_*, ksu_extension_*, ksu_dynamic_manager_*, ...) are missing,
+    #    the old filter hid them. Fix: a second array with the old filter's
+    #    prefixes + "sukisu_", matched as real prefixes.
+    # sukisu_compact_find_symbol* always stays: kpimg finds SukiSU's KPM
+    # symbol finder with kallsyms_lookup_name() by that name.
+    #
+    # Only OUR COPY of the patch (common/50_...patch) is changed. No-op for
+    # susfs before b6cd638 (no such list) and when already done; any other
+    # shape = WARNING, no change (check upstream's new matching before
+    # flashing - with the old prefix match the kernel bootloops with KPM).
+    _KALLSYMS_EXTRA_HIDE_PREFIXES = (
+        "sukisu_", "ksu_", "__ksu_", "susfs_", "ksud", "is_ksu_",
+        "is_manager_", "escape_to_", "setup_selinux", "track_throne",
+        "on_post_fs_data", "try_umount", "kernelsu",
+        "__initcall__kmod_kernelsu", "apply_kernelsu", "handle_sepolicy",
+        "getenforce", "setenforce", "is_zygote",
+    )
+    _KALLSYMS_KEEP = "sukisu_compact_find_symbol"
+    _KALLSYMS_OLD_LOOP = (
+        "+\tif (ksu_susfs_symbol_hide)\n"
+        "+\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n"
+        "+\t\t\tif (!strncmp(name, *p, strlen(*p)))\n"
+        "+\t\t\t\treturn true;\n"
+    )
+
+    def _preprocess_kallsyms_susfs_hide(self) -> str:
+        common_dir = self.work_dir / "common"
+        patch_file = common_dir / self.config.get_susfs_patch_filename()
+        if not patch_file.exists():
+            return ""
+        ptxt = patch_file.read_text(errors="surrogateescape")
+        start = ptxt.find("diff --git a/scripts/kallsyms.c ")
+        if start == -1:
+            return ""  # susfs before b6cd638: runtime filter, nothing to do
+        end = ptxt.find("\ndiff --git ", start + 1)
+        end = len(ptxt) if end == -1 else end + 1
+        section = ptxt[start:end]
+
+        def no(why):
+            logger.warning(f"scripts/kallsyms.c: {why} - SUSFS symbol hide list NOT "
+                           f"fixed. If the list still matches by prefix, entries like "
+                           f"\"g\" hide every g* kernel symbol and KPM (kpimg) can't "
+                           f"resolve them at boot (bootloop) - check the new susfs "
+                           f"scripts/kallsyms.c before flashing")
+            return "kallsyms: hide list NOT fixed (" + why + ")"
+
+        if "sukisu_hide_prefixes[]" in section:
+            return ""  # already done
+        arr_open = "+\tstatic const char * const ksu_susfs_prefixes[] = {\n"
+        arr_close = "+\t\tNULL\n+\t};\n"
+        if section.count(arr_open) != 1:
+            return no("ksu_susfs_prefixes[] not found exactly once")
+        a_pos = section.index(arr_open)
+        c_pos = section.find(arr_close, a_pos)
+        if c_pos == -1:
+            return no("end of ksu_susfs_prefixes[] not found")
+        if section.count(self._KALLSYMS_OLD_LOOP) != 1:
+            return no("the strncmp loop over ksu_susfs_prefixes[] not found exactly once")
+        l_pos = section.index(self._KALLSYMS_OLD_LOOP)
+
+        keep = self._KALLSYMS_KEEP
+        arr_new = ("+\n"
+                   "+\t/* SukiSU names the list above misses: real prefixes (GKI_Kernel_SukiSU). */\n"
+                   "+\tstatic const char * const sukisu_hide_prefixes[] = {\n"
+                   + "".join(f'+\t\t"{x}",\n' for x in self._KALLSYMS_EXTRA_HIDE_PREFIXES)
+                   + "+\t\tNULL\n+\t};\n")
+        loop_new = (
+            f'+\t/* exact name or name + compiler suffix (.cfi_jt, .llvm.N) - a plain\n'
+            f'+\t * prefix match would hide every kernel symbol starting with "g" etc.;\n'
+            f'+\t * {keep} stays: KernelPatch looks it up by name. */\n'
+            f'+\tif (ksu_susfs_symbol_hide &&\n'
+            f'+\t    strncmp(name, "{keep}", strlen("{keep}"))) {{\n'
+            f'+\t\tfor (p = ksu_susfs_prefixes; *p; p++) {{\n'
+            f'+\t\t\tsize_t l = strlen(*p);\n'
+            f'+\t\t\tif (!strncmp(name, *p, l) && (name[l] == \'\\0\' || name[l] == \'.\'))\n'
+            f'+\t\t\t\treturn true;\n'
+            f'+\t\t}}\n'
+            f'+\t\tfor (p = sukisu_hide_prefixes; *p; p++)\n'
+            f'+\t\t\tif (!strncmp(name, *p, strlen(*p)))\n'
+            f'+\t\t\t\treturn true;\n'
+            f'+\t}}\n'
+        )
+        edits = [  # (position in section, old text, new text)
+            (c_pos, arr_close, arr_close + arr_new),
+            (l_pos, self._KALLSYMS_OLD_LOOP, loop_new),
+        ]
+        hunk_re = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+        heads = [(m.start(), m.end(), m.group(0))
+                 for m in re.finditer(r"(?m)^@@ -[^\n]*$", section)]
+        if not heads:
+            return no("no hunk headers")
+        grow = {}
+        for pos, old, new in edits:
+            owner = [h for h in heads if h[0] < pos]
+            if not owner:
+                return no("edit outside any hunk")
+            h0 = owner[-1][0]
+            grow[h0] = grow.get(h0, 0) + new.count("\n") - old.count("\n")
+        # rebuild: headers recounted, edits applied (back to front)
+        pieces, last, shift = [], 0, 0
+        repl = {pos: (old, new) for pos, old, new in edits}
+        marks = sorted([(h[0], "h", h) for h in heads] + [(p, "e", None) for p in repl])
+        for pos, kind, h in marks:
+            pieces.append(section[last:pos])
+            if kind == "h":
+                m = hunk_re.match(h[2])
+                if not m:
+                    return no("unexpected hunk header")
+                o_s, o_l, n_s, n_l, tail = m.groups()
+                g = grow.get(h[0], 0)
+                pieces.append(f"@@ -{o_s},{o_l or 1} +{int(n_s) + shift},{int(n_l or 1) + g} @@{tail}")
+                shift += g
+                last = h[1]
+            else:
+                old, new = repl[pos]
+                pieces.append(new)
+                last = pos + len(old)
+        pieces.append(section[last:])
+        patch_file.write_text(ptxt[:start] + "".join(pieces) + ptxt[end:],
+                              errors="surrogateescape")
+        logger.info("scripts/kallsyms.c: SUSFS symbol hide list fixed (copy in common/ "
+                    "only): list entries match exact names (+ .cfi_jt/.llvm suffix) "
+                    "instead of prefixes - entry \"g\" no longer hides every g* kernel "
+                    f"symbol; {len(self._KALLSYMS_EXTRA_HIDE_PREFIXES)} SukiSU prefixes "
+                    f"hidden; {keep} kept for KPM")
+        return (f"kallsyms: exact-name list, +{len(self._KALLSYMS_EXTRA_HIDE_PREFIXES)} "
+                f"SukiSU prefixes, {keep} kept")
 
     def _fixup_susfs_exec_c_no_preinit(self, common_dir) -> bool:
         """Newer susfs (3ebb8a6+) wires SukiSU/KernelSU module preinit into
