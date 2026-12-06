@@ -123,7 +123,7 @@ ANDROID_KERNEL_MAP = {
 DEFAULT_KSU_REF = "fa770b1f0f3069a19a5e46a4389e6b32a11efb46"
 DEFAULT_KSU_VERSION_CODE = 35138
 DEFAULT_SUSFS_PINS = {
-    "gki-android13-5.15": "2010e4bafb6cb6ae2dad9fbb5f1f76c10e4961ec",
+    "gki-android13-5.15": "b6cd638ad7f6580bbd8772ce23c015137f4dc655",
     "gki-android14-6.1": "273ae364c5b7c92ceb15634c9f075b6fc0501048",
     "gki-android15-6.6": "9d9464f191b2d846590ac4d1b52e123df135c401",
 }
