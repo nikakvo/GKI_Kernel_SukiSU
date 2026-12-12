@@ -2976,10 +2976,15 @@ CONFIG_CIFS_XATTR=y
     # sukisu_compact_find_symbol* always stays: kpimg finds SukiSU's KPM
     # symbol finder with kallsyms_lookup_name() by that name.
     #
+    # susfs dd0db553 (2026-12-08) fixed 1. upstream (strcmp, exact names),
+    # but exact names miss the ".cfi_jt" / ".llvm.N" copies, and 2. stays.
+    # Our loop replaces upstream's whichever comparison it uses.
+    #
     # Only OUR COPY of the patch (common/50_...patch) is changed. No-op for
     # susfs before b6cd638 (no such list) and when already done; any other
-    # shape = WARNING, no change (check upstream's new matching before
-    # flashing - with the old prefix match the kernel bootloops with KPM).
+    # shape = hard STOP (an unfixed list either bootloops with KPM or leaves
+    # ~160 SukiSU names visible). _verify_kallsyms_hide() then checks the
+    # result after the build with the built scripts/kallsyms.
     _KALLSYMS_EXTRA_HIDE_PREFIXES = (
         "sukisu_", "ksu_", "__ksu_", "susfs_", "ksud", "is_ksu_",
         "is_manager_", "escape_to_", "setup_selinux", "track_throne",
@@ -2988,11 +2993,23 @@ CONFIG_CIFS_XATTR=y
         "getenforce", "setenforce", "is_zygote",
     )
     _KALLSYMS_KEEP = "sukisu_compact_find_symbol"
-    _KALLSYMS_OLD_LOOP = (
-        "+\tif (ksu_susfs_symbol_hide)\n"
-        "+\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n"
-        "+\t\t\tif (!strncmp(name, *p, strlen(*p)))\n"
-        "+\t\t\t\treturn true;\n"
+    # Upstream's loop over ksu_susfs_prefixes[], whatever the comparison:
+    # b6cd638 used strncmp(name, *p, strlen(*p)) (prefix), dd0db553
+    # (2026-12-08) switched to strcmp(name, *p) (exact). Any one-line
+    # condition is accepted - the whole loop is replaced by ours below.
+    _KALLSYMS_LOOP_RE = re.compile(
+        r"\+\tif \(ksu_susfs_symbol_hide\)\n"
+        r"\+\t\tfor \(p = ksu_susfs_prefixes; \*p; p\+\+\)\n"
+        r"\+\t\t\tif \([^\n]*\)\n"
+        r"\+\t\t\t\treturn true;\n"
+    )
+    # Names KernelPatch's kpimg resolves by name at boot (a sample, incl. the
+    # g* names "g" used to hide) - _verify_kallsyms_hide() checks that the
+    # built scripts/kallsyms keeps every one of them that System.map has.
+    _KALLSYMS_MUST_STAY = (
+        "sukisu_compact_find_symbol", "get_task_mm", "get_task_cred",
+        "getname", "groups_alloc", "kallsyms_lookup_name",
+        "__arm64_sys_truncate",
     )
 
     def _preprocess_kallsyms_susfs_hide(self) -> str:
@@ -3009,12 +3026,15 @@ CONFIG_CIFS_XATTR=y
         section = ptxt[start:end]
 
         def no(why):
-            logger.warning(f"scripts/kallsyms.c: {why} - SUSFS symbol hide list NOT "
-                           f"fixed. If the list still matches by prefix, entries like "
-                           f"\"g\" hide every g* kernel symbol and KPM (kpimg) can't "
-                           f"resolve them at boot (bootloop) - check the new susfs "
-                           f"scripts/kallsyms.c before flashing")
-            return "kallsyms: hide list NOT fixed (" + why + ")"
+            self._mark("susfs", "failed", f"kallsyms hide list not fixed: {why}")
+            raise RuntimeError(
+                f"scripts/kallsyms.c: {why} - the SUSFS symbol hide list in "
+                f"{patch_file.name} has a shape this builder does not know, so "
+                f"our fix (exact names + .cfi_jt/.llvm suffix, SukiSU prefixes, "
+                f"{self._KALLSYMS_KEEP} kept) can't be applied. Unfixed, the "
+                f"kernel either bootloops with KPM (prefix match) or shows the "
+                f"SukiSU symbols in /proc/kallsyms. Stopping - update "
+                f"_preprocess_kallsyms_susfs_hide() for the new susfs first.")
 
         if "sukisu_hide_prefixes[]" in section:
             return ""  # already done
@@ -3026,9 +3046,14 @@ CONFIG_CIFS_XATTR=y
         c_pos = section.find(arr_close, a_pos)
         if c_pos == -1:
             return no("end of ksu_susfs_prefixes[] not found")
-        if section.count(self._KALLSYMS_OLD_LOOP) != 1:
-            return no("the strncmp loop over ksu_susfs_prefixes[] not found exactly once")
-        l_pos = section.index(self._KALLSYMS_OLD_LOOP)
+        loops = list(self._KALLSYMS_LOOP_RE.finditer(section))
+        if len(loops) != 1:
+            return no(f"the loop over ksu_susfs_prefixes[] found {len(loops)} times "
+                      f"(expected once)")
+        l_pos, old_loop = loops[0].start(), loops[0].group(0)
+        if "ksu_susfs_prefixes" in section[l_pos + len(old_loop):] or \
+                section[:l_pos].count("ksu_susfs_prefixes") != 1:
+            return no("ksu_susfs_prefixes[] used outside the one known loop")
 
         keep = self._KALLSYMS_KEEP
         arr_new = ("+\n"
@@ -3054,7 +3079,7 @@ CONFIG_CIFS_XATTR=y
         )
         edits = [  # (position in section, old text, new text)
             (c_pos, arr_close, arr_close + arr_new),
-            (l_pos, self._KALLSYMS_OLD_LOOP, loop_new),
+            (l_pos, old_loop, loop_new),
         ]
         hunk_re = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
         heads = [(m.start(), m.end(), m.group(0))
@@ -5814,6 +5839,86 @@ CONFIG_CIFS_XATTR=y
             logger.error(f"Error during compilation: {e}")
             return False
 
+    def _kallsyms_count(self, tool: Path, lines: list) -> int:
+        """Feeds System.map lines to the built scripts/kallsyms the way
+        link-vmlinux.sh does (hide flag on) and returns kallsyms_num_syms."""
+        r = subprocess.run([str(tool), "--all-symbols", "--ksu-susfs-symbol-hide"],
+                           input="".join(lines), capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"kallsyms hide check: {tool} failed "
+                               f"(exit {r.returncode}): {r.stderr.strip()[:300]}")
+        m = re.search(r"^kallsyms_num_syms:\s*\n\s*\.long\s+(\d+)", r.stdout, re.M)
+        if not m:
+            raise RuntimeError("kallsyms hide check: kallsyms_num_syms not found "
+                               "in the scripts/kallsyms output")
+        return int(m.group(1))
+
+    def _verify_kallsyms_hide(self):
+        """Post-build: run the BUILT scripts/kallsyms (with the SUSFS hide
+        flag, as link-vmlinux.sh did) on this build's System.map and count
+        what stays in /proc/kallsyms:
+        - every name starting with one of our SukiSU/KSU prefixes must be
+          gone except sukisu_compact_find_symbol* (on the phone
+          `grep -cE " (sukisu_|ksu_)" /proc/kallsyms` = 2);
+        - none of _KALLSYMS_MUST_STAY may be gone (KPM resolves them at
+          boot - a lost one = bootloop).
+        Any miss = hard STOP before boot.img. Skipped when the kernel has
+        no build-time hide list (susfs before b6cd638) or the option is off."""
+        if not (self.work_dir / "build/build.sh").exists():
+            logger.warning("kallsyms hide check: only the build.sh path is covered - skipped")
+            return
+        src = self.work_dir / "common/scripts/kallsyms.c"
+        if not src.exists() or "ksu_susfs_symbol_hide" not in src.read_text(errors="replace"):
+            logger.info("kallsyms hide check: no SUSFS build-time hide list in "
+                        "scripts/kallsyms.c - skipped")
+            return
+        obj_dir = self.work_dir / f"out/{self.config.android_version}-{self.config.kernel_version}/common"
+        cfg = obj_dir / ".config"
+        if cfg.exists() and "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" not in cfg.read_text(errors="replace"):
+            logger.info("kallsyms hide check: CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS off - skipped")
+            return
+        tool, smap = obj_dir / "scripts/kallsyms", obj_dir / "System.map"
+        if not tool.exists() or not smap.exists():
+            self._mark("kallsyms_hide", "failed", "scripts/kallsyms or System.map missing")
+            raise RuntimeError(f"kallsyms hide check: {tool} or {smap} not found - "
+                               f"can't prove the SukiSU symbols are hidden. Do not flash.")
+        keep = self._KALLSYMS_KEEP
+        prefixes = self._KALLSYMS_EXTRA_HIDE_PREFIXES
+        hide_lines, keep_names, stay_lines = [], [], []
+        for line in smap.read_text(errors="replace").splitlines(keepends=True):
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            name = parts[2]
+            if name.startswith(prefixes):
+                hide_lines.append(line)
+                if name.startswith(keep):
+                    keep_names.append(name)
+            base = name.split(".", 1)[0]
+            if base in self._KALLSYMS_MUST_STAY:
+                stay_lines.append(line)
+        if not keep_names:
+            self._mark("kallsyms_hide", "failed", f"{keep} not in System.map")
+            raise RuntimeError(f"kallsyms hide check: {keep} is not in System.map - "
+                               f"KPM can't find SukiSU's symbol finder. Do not flash.")
+        visible = self._kallsyms_count(tool, hide_lines)
+        stayed = self._kallsyms_count(tool, stay_lines)
+        problems = []
+        if visible != len(keep_names):
+            problems.append(f"{visible} of {len(hide_lines)} SukiSU/KSU names stay visible, "
+                            f"expected {len(keep_names)} ({', '.join(keep_names)})")
+        if stayed != len(stay_lines):
+            problems.append(f"{len(stay_lines) - stayed} of {len(stay_lines)} names KPM "
+                            f"needs are hidden (bootloop risk)")
+        if problems:
+            self._mark("kallsyms_hide", "failed", "; ".join(problems))
+            raise RuntimeError("kallsyms hide check failed: " + "; ".join(problems) +
+                               ". Do not flash this build.")
+        detail = (f"{len(hide_lines) - visible} SukiSU/KSU names hidden, {visible} visible "
+                  f"({keep}*), {stayed} KPM names kept")
+        self._mark("kallsyms_hide", "applied", detail)
+        logger.info(f"=== kallsyms hide check: OK - {detail} ===")
+
     def _verify_expected_objects(self):
         """Post-build sanity check: confirm specific source files we
         expect to be compiled in actually produced a .o file, instead
@@ -6898,6 +7003,7 @@ CONFIG_CIFS_XATTR=y
                 return BuildResult(success=False, config=self.config, message="Kernel compilation failed", build_time=time.time() - start_time)
 
             self._verify_expected_objects()
+            self._verify_kallsyms_hide()
             self._verify_effective_config()
             self._verify_image_ikconfig()
             ath9k_artifacts = self.collect_ath9k_modules()
