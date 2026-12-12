@@ -2972,7 +2972,11 @@ CONFIG_CIFS_XATTR=y
     # 2. The list is made for tiann KernelSU: most SukiSU-only names
     #    (sukisu_*, ksu_extension_*, ksu_dynamic_manager_*, ...) are missing,
     #    the old filter hid them. Fix: a second array with the old filter's
-    #    prefixes + "sukisu_", matched as real prefixes.
+    #    prefixes + "sukisu_", matched as real prefixes, PLUS every name
+    #    defined only in drivers/kernelsu (static helpers like
+    #    uid_policy_read have no ksu_ prefix), listed by link-vmlinux.sh
+    #    from the objects at link time - new SukiSU code is covered with no
+    #    list to maintain (_KALLSYMS_OBJ_NAMES_C / _LINK_VMLINUX_OBJ_NAMES).
     # sukisu_compact_find_symbol* always stays: kpimg finds SukiSU's KPM
     # symbol finder with kallsyms_lookup_name() by that name.
     #
@@ -3010,6 +3014,111 @@ CONFIG_CIFS_XATTR=y
         "sukisu_compact_find_symbol", "get_task_mm", "get_task_cred",
         "getname", "groups_alloc", "kallsyms_lookup_name",
         "__arm64_sys_truncate",
+    )
+
+    # Every name defined ONLY in drivers/kernelsu, whatever SukiSU calls it
+    # (static helpers like uid_policy_read too). link-vmlinux.sh writes the
+    # list from the objects (llvm-nm, LTO bitcode included) right before
+    # scripts/kallsyms runs, minus every name also defined outside
+    # drivers/kernelsu (so no kernel symbol KPM needs can be hidden), sorted.
+    # scripts/kallsyms reads it from $KSU_SUSFS_HIDE_FILE and hides the exact
+    # name or name + "." suffix. Missing/empty/unsorted list = link error.
+    _KALLSYMS_OBJ_NAMES_C = (
+        "+\t\t/* every name defined only in drivers/kernelsu (sorted list from\n"
+        "+\t\t * link-vmlinux.sh, $KSU_SUSFS_HIDE_FILE) - GKI_Kernel_SukiSU */\n"
+        "+\t\t{\n"
+        "+\t\t\tstatic char **kn;\n"
+        "+\t\t\tstatic size_t kn_cnt;\n"
+        "+\t\t\tstatic int kn_loaded;\n"
+        "+\t\t\tchar base[512];\n"
+        "+\t\t\tsize_t bl = strcspn(name, \".\");\n"
+        "+\t\t\tint pass;\n"
+        "+\n"
+        "+\t\t\tif (!kn_loaded) {\n"
+        "+\t\t\t\tconst char *f = getenv(\"KSU_SUSFS_HIDE_FILE\");\n"
+        "+\t\t\t\tchar line[512];\n"
+        "+\t\t\t\tFILE *fp;\n"
+        "+\n"
+        "+\t\t\t\tkn_loaded = 1;\n"
+        "+\t\t\t\tif (!f || !*f) {\n"
+        "+\t\t\t\t\tfprintf(stderr, \"kallsyms: KSU_SUSFS_HIDE_FILE is not set\\n\");\n"
+        "+\t\t\t\t\texit(1);\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t\tfp = fopen(f, \"r\");\n"
+        "+\t\t\t\tif (!fp) {\n"
+        "+\t\t\t\t\tperror(f);\n"
+        "+\t\t\t\t\texit(1);\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t\twhile (fgets(line, sizeof(line), fp)) {\n"
+        "+\t\t\t\t\tline[strcspn(line, \"\\n\")] = '\\0';\n"
+        "+\t\t\t\t\tif (!*line)\n"
+        "+\t\t\t\t\t\tcontinue;\n"
+        "+\t\t\t\t\tkn = realloc(kn, (kn_cnt + 1) * sizeof(*kn));\n"
+        "+\t\t\t\t\tif (!kn || !(kn[kn_cnt] = strdup(line))) {\n"
+        "+\t\t\t\t\t\tfprintf(stderr, \"kallsyms: out of memory\\n\");\n"
+        "+\t\t\t\t\t\texit(1);\n"
+        "+\t\t\t\t\t}\n"
+        "+\t\t\t\t\tif (kn_cnt && strcmp(kn[kn_cnt - 1], kn[kn_cnt]) >= 0) {\n"
+        "+\t\t\t\t\t\tfprintf(stderr, \"kallsyms: %s is not sorted/unique\\n\", f);\n"
+        "+\t\t\t\t\t\texit(1);\n"
+        "+\t\t\t\t\t}\n"
+        "+\t\t\t\t\tkn_cnt++;\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t\tfclose(fp);\n"
+        "+\t\t\t\tif (!kn_cnt) {\n"
+        "+\t\t\t\t\tfprintf(stderr, \"kallsyms: %s is empty\\n\", f);\n"
+        "+\t\t\t\t\texit(1);\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t}\n"
+        "+\t\t\t/* pass 0: the whole name, pass 1: name without its suffix */\n"
+        "+\t\t\tfor (pass = 0; pass < 2; pass++) {\n"
+        "+\t\t\t\tconst char *key = name;\n"
+        "+\t\t\t\tsize_t lo = 0, hi = kn_cnt;\n"
+        "+\n"
+        "+\t\t\t\tif (pass) {\n"
+        "+\t\t\t\t\tif (!name[bl] || bl >= sizeof(base))\n"
+        "+\t\t\t\t\t\tbreak;\n"
+        "+\t\t\t\t\tmemcpy(base, name, bl);\n"
+        "+\t\t\t\t\tbase[bl] = '\\0';\n"
+        "+\t\t\t\t\tkey = base;\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t\twhile (lo < hi) {\n"
+        "+\t\t\t\t\tsize_t mid = lo + (hi - lo) / 2;\n"
+        "+\t\t\t\t\tint c = strcmp(key, kn[mid]);\n"
+        "+\n"
+        "+\t\t\t\t\tif (!c)\n"
+        "+\t\t\t\t\t\treturn true;\n"
+        "+\t\t\t\t\tif (c < 0)\n"
+        "+\t\t\t\t\t\thi = mid;\n"
+        "+\t\t\t\t\telse\n"
+        "+\t\t\t\t\t\tlo = mid + 1;\n"
+        "+\t\t\t\t}\n"
+        "+\t\t\t}\n"
+        "+\t\t}\n"
+    )
+    _LINK_VMLINUX_ANCHOR = '+\t\tkallsymopt="${kallsymopt} --ksu-susfs-symbol-hide"\n'
+    _LINK_VMLINUX_OBJ_NAMES = (
+        "+\t\t# GKI_Kernel_SukiSU: every name defined only in drivers/kernelsu\n"
+        "+\t\t# (thin archive members are relative to the archive's folder)\n"
+        "+\t\tinfo GEN .tmp_ksu_hide_names\n"
+        "+\t\t${NM} --defined-only -A ${KBUILD_VMLINUX_OBJS} ${KBUILD_VMLINUX_LIBS} \\\n"
+        "+\t\t\t> .tmp_ksu_nm 2>/dev/null || true\n"
+        "+\t\tif ! awk '{\n"
+        "+\t\t\tn = $NF; f = $1; sub(/:$/, \"\", f); i = index(f, \":\")\n"
+        "+\t\t\tif (i) { a = substr(f, 1, i - 1); d = a; sub(/[^\\/]*$/, \"\", d); f = d substr(f, i + 1) }\n"
+        "+\t\t\tif (index(f, \"drivers/kernelsu/\")) k[n] = 1; else o[n] = 1\n"
+        "+\t\t} END {\n"
+        "+\t\t\tfor (n in k) kc++; for (n in o) oc++\n"
+        "+\t\t\tif (kc < 50 || oc < 10000) { print \"ksu \" kc \" other \" oc > \"/dev/stderr\"; exit 1 }\n"
+        "+\t\t\tfor (n in k) if (!(n in o)) print n\n"
+        "+\t\t}' .tmp_ksu_nm > .tmp_ksu_hide_names.u; then\n"
+        "+\t\t\techo >&2 \"ERROR: llvm-nm found too few symbols for the drivers/kernelsu hide list\"\n"
+        "+\t\t\texit 1\n"
+        "+\t\tfi\n"
+        "+\t\tLC_ALL=C sort -u .tmp_ksu_hide_names.u > .tmp_ksu_hide_names\n"
+        "+\t\trm -f .tmp_ksu_nm .tmp_ksu_hide_names.u\n"
+        "+\t\tKSU_SUSFS_HIDE_FILE=\"$(pwd)/.tmp_ksu_hide_names\"\n"
+        "+\t\texport KSU_SUSFS_HIDE_FILE\n"
     )
 
     def _preprocess_kallsyms_susfs_hide(self) -> str:
@@ -3075,30 +3184,50 @@ CONFIG_CIFS_XATTR=y
             f'+\t\tfor (p = sukisu_hide_prefixes; *p; p++)\n'
             f'+\t\t\tif (!strncmp(name, *p, strlen(*p)))\n'
             f'+\t\t\t\treturn true;\n'
+            + self._KALLSYMS_OBJ_NAMES_C +
             f'+\t}}\n'
         )
-        edits = [  # (position in section, old text, new text)
-            (c_pos, arr_close, arr_close + arr_new),
-            (l_pos, old_loop, loop_new),
+        # scripts/link-vmlinux.sh: write the drivers/kernelsu name list right
+        # where upstream turns on --ksu-susfs-symbol-hide
+        lstart = ptxt.find("diff --git a/scripts/link-vmlinux.sh ")
+        if lstart == -1:
+            return no("scripts/link-vmlinux.sh section not found")
+        lend = ptxt.find("\ndiff --git ", lstart + 1)
+        lend = len(ptxt) if lend == -1 else lend + 1
+        if ptxt[lstart:lend].count(self._LINK_VMLINUX_ANCHOR) != 1:
+            return no("--ksu-susfs-symbol-hide line in link-vmlinux.sh not found exactly once")
+        rs, re_ = min(start, lstart), max(end, lend)
+        region = ptxt[rs:re_]
+        anc = region.index(self._LINK_VMLINUX_ANCHOR)
+        edits = [  # (position in region, old text, new text)
+            (start - rs + c_pos, arr_close, arr_close + arr_new),
+            (start - rs + l_pos, old_loop, loop_new),
+            (anc, self._LINK_VMLINUX_ANCHOR,
+             self._LINK_VMLINUX_ANCHOR + self._LINK_VMLINUX_OBJ_NAMES),
         ]
         hunk_re = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
         heads = [(m.start(), m.end(), m.group(0))
-                 for m in re.finditer(r"(?m)^@@ -[^\n]*$", section)]
+                 for m in re.finditer(r"(?m)^@@ -[^\n]*$", region)]
+        files = [m.start() for m in re.finditer(r"(?m)^diff --git ", region)]
         if not heads:
             return no("no hunk headers")
         grow = {}
         for pos, old, new in edits:
             owner = [h for h in heads if h[0] < pos]
-            if not owner:
+            if not owner or any(owner[-1][0] < f < pos for f in files):
                 return no("edit outside any hunk")
             h0 = owner[-1][0]
             grow[h0] = grow.get(h0, 0) + new.count("\n") - old.count("\n")
-        # rebuild: headers recounted, edits applied (back to front)
+        # rebuild: headers recounted (new-start shift restarts per file), edits applied
         pieces, last, shift = [], 0, 0
         repl = {pos: (old, new) for pos, old, new in edits}
-        marks = sorted([(h[0], "h", h) for h in heads] + [(p, "e", None) for p in repl])
+        marks = sorted([(f, "f", None) for f in files] +
+                       [(h[0], "h", h) for h in heads] + [(q, "e", None) for q in repl])
         for pos, kind, h in marks:
-            pieces.append(section[last:pos])
+            if kind == "f":
+                shift = 0
+                continue
+            pieces.append(region[last:pos])
             if kind == "h":
                 m = hunk_re.match(h[2])
                 if not m:
@@ -3112,16 +3241,17 @@ CONFIG_CIFS_XATTR=y
                 old, new = repl[pos]
                 pieces.append(new)
                 last = pos + len(old)
-        pieces.append(section[last:])
-        patch_file.write_text(ptxt[:start] + "".join(pieces) + ptxt[end:],
+        pieces.append(region[last:])
+        patch_file.write_text(ptxt[:rs] + "".join(pieces) + ptxt[re_:],
                               errors="surrogateescape")
         logger.info("scripts/kallsyms.c: SUSFS symbol hide list fixed (copy in common/ "
                     "only): list entries match exact names (+ .cfi_jt/.llvm suffix) "
                     "instead of prefixes - entry \"g\" no longer hides every g* kernel "
                     f"symbol; {len(self._KALLSYMS_EXTRA_HIDE_PREFIXES)} SukiSU prefixes "
-                    f"hidden; {keep} kept for KPM")
+                    f"+ every name defined only in drivers/kernelsu (list written by "
+                    f"link-vmlinux.sh) hidden; {keep} kept for KPM")
         return (f"kallsyms: exact-name list, +{len(self._KALLSYMS_EXTRA_HIDE_PREFIXES)} "
-                f"SukiSU prefixes, {keep} kept")
+                f"SukiSU prefixes, drivers/kernelsu names, {keep} kept")
 
     def _fixup_susfs_exec_c_no_preinit(self, common_dir) -> bool:
         """Newer susfs (3ebb8a6+) wires SukiSU/KernelSU module preinit into
@@ -5839,11 +5969,15 @@ CONFIG_CIFS_XATTR=y
             logger.error(f"Error during compilation: {e}")
             return False
 
-    def _kallsyms_count(self, tool: Path, lines: list) -> int:
+    def _kallsyms_count(self, tool: Path, lines: list, names_file=None) -> int:
         """Feeds System.map lines to the built scripts/kallsyms the way
-        link-vmlinux.sh does (hide flag on) and returns kallsyms_num_syms."""
+        link-vmlinux.sh does (hide flag on, same drivers/kernelsu name list)
+        and returns kallsyms_num_syms."""
+        env = dict(os.environ)
+        if names_file:
+            env["KSU_SUSFS_HIDE_FILE"] = str(names_file)
         r = subprocess.run([str(tool), "--all-symbols", "--ksu-susfs-symbol-hide"],
-                           input="".join(lines), capture_output=True, text=True)
+                           input="".join(lines), capture_output=True, text=True, env=env)
         if r.returncode != 0:
             raise RuntimeError(f"kallsyms hide check: {tool} failed "
                                f"(exit {r.returncode}): {r.stderr.strip()[:300]}")
@@ -5857,8 +5991,10 @@ CONFIG_CIFS_XATTR=y
         """Post-build: run the BUILT scripts/kallsyms (with the SUSFS hide
         flag, as link-vmlinux.sh did) on this build's System.map and count
         what stays in /proc/kallsyms:
-        - every name starting with one of our SukiSU/KSU prefixes must be
-          gone except sukisu_compact_find_symbol* (on the phone
+        - every name starting with one of our SukiSU/KSU prefixes, and every
+          name in link-vmlinux.sh's drivers/kernelsu list
+          (.tmp_ksu_hide_names), must be gone except
+          sukisu_compact_find_symbol* (on the phone
           `grep -cE " (sukisu_|ksu_)" /proc/kallsyms` = 2);
         - none of _KALLSYMS_MUST_STAY may be gone (KPM resolves them at
           boot - a lost one = bootloop).
@@ -5882,6 +6018,17 @@ CONFIG_CIFS_XATTR=y
             self._mark("kallsyms_hide", "failed", "scripts/kallsyms or System.map missing")
             raise RuntimeError(f"kallsyms hide check: {tool} or {smap} not found - "
                                f"can't prove the SukiSU symbols are hidden. Do not flash.")
+        names_file, obj_names = None, set()
+        if "KSU_SUSFS_HIDE_FILE" in src.read_text(errors="replace"):
+            names_file = obj_dir / ".tmp_ksu_hide_names"
+            if names_file.exists():
+                obj_names = {l.strip() for l in names_file.read_text(errors="replace").splitlines()
+                             if l.strip()}
+            if not obj_names:
+                self._mark("kallsyms_hide", "failed", f"{names_file.name} missing or empty")
+                raise RuntimeError(f"kallsyms hide check: {names_file} missing or empty - "
+                                   f"link-vmlinux.sh did not write the drivers/kernelsu "
+                                   f"name list. Do not flash.")
         keep = self._KALLSYMS_KEEP
         prefixes = self._KALLSYMS_EXTRA_HIDE_PREFIXES
         hide_lines, keep_names, stay_lines = [], [], []
@@ -5890,7 +6037,8 @@ CONFIG_CIFS_XATTR=y
             if len(parts) < 3:
                 continue
             name = parts[2]
-            if name.startswith(prefixes):
+            if name.startswith(prefixes) or name in obj_names or \
+                    name.split(".", 1)[0] in obj_names:
                 hide_lines.append(line)
                 if name.startswith(keep):
                     keep_names.append(name)
@@ -5901,11 +6049,11 @@ CONFIG_CIFS_XATTR=y
             self._mark("kallsyms_hide", "failed", f"{keep} not in System.map")
             raise RuntimeError(f"kallsyms hide check: {keep} is not in System.map - "
                                f"KPM can't find SukiSU's symbol finder. Do not flash.")
-        visible = self._kallsyms_count(tool, hide_lines)
-        stayed = self._kallsyms_count(tool, stay_lines)
+        visible = self._kallsyms_count(tool, hide_lines, names_file)
+        stayed = self._kallsyms_count(tool, stay_lines, names_file)
         problems = []
         if visible != len(keep_names):
-            problems.append(f"{visible} of {len(hide_lines)} SukiSU/KSU names stay visible, "
+            problems.append(f"{visible} of {len(hide_lines)} SukiSU/KSU/drivers-kernelsu names stay visible, "
                             f"expected {len(keep_names)} ({', '.join(keep_names)})")
         if stayed != len(stay_lines):
             problems.append(f"{len(stay_lines) - stayed} of {len(stay_lines)} names KPM "
@@ -5914,7 +6062,8 @@ CONFIG_CIFS_XATTR=y
             self._mark("kallsyms_hide", "failed", "; ".join(problems))
             raise RuntimeError("kallsyms hide check failed: " + "; ".join(problems) +
                                ". Do not flash this build.")
-        detail = (f"{len(hide_lines) - visible} SukiSU/KSU names hidden, {visible} visible "
+        detail = (f"{len(hide_lines) - visible} SukiSU/KSU names hidden "
+                  f"({len(obj_names)} from drivers/kernelsu), {visible} visible "
                   f"({keep}*), {stayed} KPM names kept")
         self._mark("kallsyms_hide", "applied", detail)
         logger.info(f"=== kallsyms hide check: OK - {detail} ===")
