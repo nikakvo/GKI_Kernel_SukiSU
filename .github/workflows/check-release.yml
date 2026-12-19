@@ -142,9 +142,9 @@ jobs:
                   print()
               print("The kernel and the Manager must have the same version number: install "
                     "the SukiSU Manager for that commit - the official release when the commit "
-                    "is a tag ([releases](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/releases)), "
+                    "is a tag ([releases](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/releases)), "
                     "otherwise a CI build of that commit "
-                    "([Actions](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/actions)).")
+                    "([Actions](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/actions)).")
               print()
 
           print("<details><summary>Full check-release.sh output</summary>")

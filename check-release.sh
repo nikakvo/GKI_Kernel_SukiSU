@@ -62,10 +62,21 @@ set -uo pipefail
 
 BRANCH="gki-android13-5.15"
 
-FORGEJO="https://git.zako.shirkneko.top:20004/shirkneko"
-SUKI_URL="$FORGEJO/SukiSU.git"
-SUSFS_URL="https://gitlab.com/simonpunk/susfs4ksu.git"
-AWG_URL="https://github.com/amnezia-vpn/amneziawg-linux-kernel-module.git"
+FORGEJO="https://git.nya.shirkneko.top:20003/shirkneko"   # moved from git.zako.shirkneko.top:20004 on 2026-12-17
+# Local source mirror (same rule as config.py): when <name>.git exists in
+# $GKI_SOURCE_MIRROR (default ~/SukiSU-Repo-Backup/repos), it is read instead
+# of the network. Refresh the mirror first (SukiSU-Repo-Backup/sync.sh).
+# GKI_SOURCE_MIRROR=off uses the upstream URLs.
+MIRROR="${GKI_SOURCE_MIRROR:-$HOME/SukiSU-Repo-Backup/repos}"
+murl() {   # $1=mirror name $2=upstream url
+    case "$MIRROR" in off|OFF|0|no|none|"") echo "$2"; return ;; esac
+    if [ -f "$MIRROR/$1.git/HEAD" ]; then echo "file://$MIRROR/$1.git"; else echo "$2"; fi
+}
+SUKI_URL="$(murl SukiSU "$FORGEJO/SukiSU.git")"
+SUSFS_URL="$(murl susfs4ksu "https://gitlab.com/simonpunk/susfs4ksu.git")"
+AWG_URL="$(murl amneziawg-linux-kernel-module "https://github.com/amnezia-vpn/amneziawg-linux-kernel-module.git")"
+KP_URL="$(murl SukiSU_KernelPatch_patch "$FORGEJO/SukiSU_KernelPatch_patch.git")"
+case "$SUKI_URL" in file://*) echo "Sources: local mirror $MIRROR (run suki-backup-sync first for the newest commits)" ;; esac
 CACHE="${GKI_CHECK_CACHE:-$HOME/.cache/gki-check}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILDER_DIR="$SCRIPT_DIR/.github/workflows/scripts"
@@ -74,6 +85,7 @@ ASK=1
 PUSH=1
 SUSFS_FORCE=""
 KSU_FORCE=""
+KSU_FROM_CI=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -83,7 +95,7 @@ while [ $# -gt 0 ]; do
         --no-push) PUSH=0; shift ;;
         --susfs)  [ $# -ge 2 ] || { echo "--susfs needs a susfs commit" >&2; exit 1; }
                   SUSFS_FORCE="$2"; shift 2 ;;
-        --ksu)    [ $# -ge 2 ] || { echo "--ksu needs a SukiSU-Ultra commit" >&2; exit 1; }
+        --ksu)    [ $# -ge 2 ] || { echo "--ksu needs a SukiSU commit (or main)" >&2; exit 1; }
                   KSU_FORCE="$2"; shift 2 ;;
         -h|--help)
             echo "Usage: $0 [--branch gki-android13-5.15|gki-android14-6.1|gki-android15-6.6] [--cache DIR] [--no-ask] [--no-push]"
@@ -472,7 +484,20 @@ MAIN_UAPI="$(uapi_of origin/main)"; : "${MAIN_UAPI:=?}"
 # and SukiSU tags a release BEFORE bumping VERSION_TAG in kernel/Kbuild, so the
 # tag itself is one version code behind the manager people install. The newest
 # tag is only shown for reference (handy for the release notes).
+#
+# Default since 35196: the commit of the newest OFFICIAL manager build, i.e.
+# the "manager-ci" tag ShirkNeko moves with every manager CI release
+# (codeberg.org/zako_nya/SukiSU/releases/tag/manager-ci). main can be a few
+# manager-only commits ahead with no official APK for them yet, and kernel
+# and manager must show the same version. "--ksu main" builds main HEAD.
 CAND_SHA="$MAIN_SHA"; CAND_LABEL="main"
+CI_SHA="$(sha_of "$SUKI" manager-ci)"
+if [ "$KSU_FORCE" = "main" ]; then
+    KSU_FORCE=""
+elif [ -z "$KSU_FORCE" ] && [ -n "$CI_SHA" ] \
+     && git -C "$SUKI" merge-base --is-ancestor "$CI_SHA" "$MAIN_SHA" 2>/dev/null; then
+    KSU_FORCE="$CI_SHA"; KSU_FROM_CI=1
+fi
 # --ksu <commit>: this SukiSU commit instead of main HEAD (must be on main).
 if [ -n "$KSU_FORCE" ]; then
     CAND_SHA="$(sha_of "$SUKI" "$KSU_FORCE")"
@@ -487,6 +512,7 @@ if [ -n "$KSU_FORCE" ]; then
 fi
 BUILDING="building main"
 [ -n "$KSU_FORCE" ] && BUILDING="building ${CAND_SHA:0:8} (--ksu)"
+[ -n "$KSU_FROM_CI" ] && BUILDING="building ${CAND_SHA:0:8} (manager-ci = newest official manager)"
 # Version tags only (v1.2.3, v4.3.0-r2): SukiSU-Nova also keeps a moving
 # "manager-ci" tag on main HEAD, which is not a release.
 NEWEST_TAG="$(git -C "$SUKI" tag --list 'v[0-9]*' --sort=-creatordate | head -n1)"
@@ -508,7 +534,7 @@ printf "  %-10s %-10s %-12s %s\n" "built" "${PIN_SHA:0:8}" \
     "$(git -C "$SUKI" log -1 --format=%cs "$PIN_SHA" 2>/dev/null)" "$PINNED_KSU_VERSION_CODE"
 if [ -n "$KSU_FORCE" ]; then
     printf "  %-10s %-10s %-12s %s\n" "chosen" "${CAND_SHA:0:8}" \
-        "$(git -C "$SUKI" log -1 --format=%cs "$CAND_SHA")" "$CAND_CODE  (--ksu)"
+        "$(git -C "$SUKI" log -1 --format=%cs "$CAND_SHA")" "$CAND_CODE  ($([ -n "$KSU_FROM_CI" ] && echo 'manager-ci' || echo '--ksu'))"
     if [ "$CAND_SHA" != "$MAIN_SHA" ]; then
         printf "  %-10s %-10s %-12s %s\n" "main" "${MAIN_SHA:0:8}" \
             "$(git -C "$SUKI" log -1 --format=%cs "$MAIN_SHA")" "$(version_code_of "$MAIN_SHA" || echo '?')  (left out)"
@@ -656,7 +682,7 @@ fi
 # the kpimg, so they never trigger a new build. Never a STOP.
 # SukiSU_patch kpm/patch_linux (KPM_PATCH_REF) is only the --kpm-legacy patcher.
 KPREPO="$CACHE/SukiSU_KernelPatch_patch"
-sync_repo "$FORGEJO/SukiSU_KernelPatch_patch.git" "$KPREPO" "SukiSU_KernelPatch_patch (KernelPatch)" || KPREPO=""
+sync_repo "$KP_URL" "$KPREPO" "SukiSU_KernelPatch_patch (KernelPatch)" || KPREPO=""
 KPM_BROKEN="$CACHE/broken-kpm"
 touch "$KPM_BROKEN"
 KPM_USE="$PINNED_KPM_REF"; KPM_NEW=0; KPMC_ARG=""
@@ -1380,7 +1406,7 @@ if [ "$VERDICT" = "STOP" ]; then
     # A SukiSU commit since the last good build changed a file with rejected
     # hunks: point at the commit right before the oldest such commit, so the
     # newest susfs can still be tried there until susfs syncs.
-    if [ -z "$KSU_FORCE" ] && [ -n "$PIN_SHA" ] && [ -n "${LAST_FAILED// /}" ]; then
+    if { [ -z "$KSU_FORCE" ] || [ -n "$KSU_FROM_CI" ]; } && [ -n "$PIN_SHA" ] && [ -n "${LAST_FAILED// /}" ]; then
         # shellcheck disable=SC2086
         culprit="$(git -C "$SUKI" log --format=%H --reverse "$PIN_SHA..$CAND_SHA" -- $LAST_FAILED 2>/dev/null | head -n1)"
         if [ -n "$culprit" ]; then

@@ -30,7 +30,7 @@ Download the latest build from **[Releases](https://github.com/nikakvo/GKI_Kerne
 
 | Feature | What it gives you |
 |---------|-------------------|
-| **[SukiSU-Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)** | Kernel-level root (built in, not LKM), with module preinit support |
+| **[SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU)** | Kernel-level root (built in, not LKM), with module preinit support |
 | **[SUSFS v2.4.0](https://gitlab.com/simonpunk/susfs4ksu)** | Kernel-side root hiding (paths, mounts, uname/cmdline spoofing). Needs the [userspace module](#susfs-userspace) |
 | **KPM** | Load KernelPatch modules at runtime |
 | **BBR v3** | Newer TCP congestion control (falls back to BBR v1 if the patch doesn't fit) |
@@ -195,7 +195,7 @@ Useful `build-kernel.sh` options:
 
 ### Checking for updates: `check-release.sh`
 
-SukiSU-Nova and SUSFS move fast, and the newest commits don't always fit together. `check-release.sh` finds the newest SukiSU-Nova and susfs commits, applies the SUSFS patch in a throwaway tree with the same recovery code the build uses, and prints the exact build command. Hunks that `patch` could only apply with fuzz are checked too: code that landed outside a function stops it, anything new is shown as a warning. It checks the newest AmneziaWG commit the same way; one that doesn't fit is left out and the build keeps the last working one. KernelPatch (KPM) too: when main of SukiSU_KernelPatch_patch has commits that change `kpimg` or `kptools`, its KPM bridge matches the SukiSU-Nova being built and its `kpimg` compiles, the build command gets `--kpm-commit <sha>`:
+SukiSU-Nova and SUSFS move fast, and the newest commits don't always fit together. `check-release.sh` takes the SukiSU-Nova commit of the newest official manager build (the `manager-ci` tag, so kernel and manager show the same version; `--ksu main` takes main HEAD instead) and the newest susfs commit, applies the SUSFS patch in a throwaway tree with the same recovery code the build uses, and prints the exact build command. Hunks that `patch` could only apply with fuzz are checked too: code that landed outside a function stops it, anything new is shown as a warning. It checks the newest AmneziaWG commit the same way; one that doesn't fit is left out and the build keeps the last working one. KernelPatch (KPM) too: when main of SukiSU_KernelPatch_patch has commits that change `kpimg` or `kptools`, its KPM bridge matches the SukiSU-Nova being built and its `kpimg` compiles, the build command gets `--kpm-commit <sha>`:
 
 - **OK ... Build this** - new combination, patches cleanly.
 - **OK ... You're up to date** - nothing new.
@@ -203,11 +203,15 @@ SukiSU-Nova and SUSFS move fast, and the newest commits don't always fit togethe
 
 After you build, flash and test, run it again and answer `1`: it saves the new pins in `config.py`, commits only that file (`Pin SukiSU <code> + susfs <sha7>`) and pushes `main` to your `origin` (`--no-push` commits without pushing; if `config.py` already had other local edits it saves the pins but commits nothing). With a new KernelPatch it also moves the `kpimg` that build made and you tested (`kpimg-<sha7>` next to `PATCH_STATUS.json`) into `.github/workflows/scripts/kpm/` and commits it with `config.py`. Answer `3` to blacklist a broken combination.
 
+### Building offline from a local mirror
+
+Upstream servers move or disappear (SukiSU-Nova left GitHub, then changed its Forgejo address twice). When a folder of bare git mirrors exists, `check-release.sh` and the build read every repo from there instead of the network: SukiSU-Nova, SukiSU_Patch, SukiSU_KernelPatch_patch, susfs4ksu, AmneziaWG, AnyKernel3, Baseband-guard and kernel_patches, one `<name>.git` each. Only the Google kernel sources and toolchain are still downloaded. The folder is `~/SukiSU-Repo-Backup/repos` by default; set `GKI_SOURCE_MIRROR=<dir>` for another one or `GKI_SOURCE_MIRROR=off` to always use the upstream URLs. Repos with no mirror there, GitHub Actions and forks without the folder use the upstream URLs as before. Make a mirror with `git clone --bare <url> <dir>/<name>.git` and refresh it with `git -C <dir>/<name>.git fetch origin '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'` before running `check-release.sh`.
+
 ### KernelPatch from source
 
 The known-good KernelPatch is `DEFAULT_KPM_REF` in `config.py`: `kptools` is built from that commit and its `kpimg` is kept in `.github/workflows/scripts/kpm/` (sha256-checked), so normal builds and GitHub Actions need nothing extra. `--kpm-commit <sha>` builds `kpimg` and `kptools` from another SukiSU_KernelPatch_patch commit. `kpimg` must be built with the same compiler upstream's CI uses, the Arm GNU Toolchain 12.2.Rel1 for `aarch64-none-elf` (x86_64 Linux host), from Arm's download page; check it against Arm's `.sha256asc` file and unpack it into `~/toolchains/` (or point `KPM_TOOLCHAIN` at its folder). If that build fails for any reason (no toolchain, Forgejo not reachable, compile error, a KPM bridge that doesn't match SukiSU-Nova) the build falls back to the known-good KernelPatch and marks `kpm_image_patch` as `FALLBACK` in `PATCH_STATUS.json`.
 
-`--susfs <commit>` tests one susfs commit instead of the branch HEAD, and `--ksu <commit>` one SukiSU-Nova commit instead of main HEAD (for example the commit right before one susfs has not synced with yet - a STOP prints that command). The manager must be the build of that same commit.
+`--susfs <commit>` tests one susfs commit instead of the branch HEAD, and `--ksu <commit>` one SukiSU-Nova commit instead of the `manager-ci` commit (for example the commit right before one susfs has not synced with yet - a STOP prints that command). The manager must be the build of that same commit.
 
 ### GitHub Actions
 
@@ -222,7 +226,7 @@ Kernel versions and Google tags come from `.github/workflows/config/matrix.json`
 ## Credits
 
 - **[ShirkNeko/GKI_KernelSU_SUSFS](https://github.com/ShirkNeko/GKI_KernelSU_SUSFS)** - the build system this started as a fork of.
-- **[SukiSU-Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)** and **[SukiSU_Patch](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_Patch)** - root implementation, KPM and extra patches (ZRAM, hooks).
+- **[SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU)** and **[SukiSU_Patch](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU_Patch)** - root implementation, KPM and extra patches (ZRAM, hooks).
 - **[susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)** - SUSFS.
 - **[WildKernels/kernel_patches](https://github.com/WildKernels/kernel_patches)** - BBRv3 backport.
 - **[amnezia-vpn/amneziawg-linux-kernel-module](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module)** - AmneziaWG.

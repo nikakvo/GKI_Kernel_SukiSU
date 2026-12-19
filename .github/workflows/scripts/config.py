@@ -1,9 +1,38 @@
 from dataclasses import dataclass
 from typing import Optional
 from enum import Enum
+import os
 import re
+import subprocess
 import urllib.request
 import ssl
+from pathlib import Path
+
+# Local source mirror (offline builds).
+# A directory of bare git mirrors, one <name>.git per upstream repo (made by
+# SukiSU-Repo-Backup/sync.sh). When <name>.git exists there, every clone and
+# fetch of that repo uses the local copy instead of the network, so a build
+# keeps working when an upstream server moves, goes down or deletes history.
+# Only the Google kernel sources and toolchain stay remote. GitHub Actions
+# and forks have no such directory and use the upstream URLs as before.
+#   GKI_SOURCE_MIRROR=<dir>   other mirror directory
+#   GKI_SOURCE_MIRROR=off     always use the upstream URLs
+SOURCE_MIRROR_DIR = os.environ.get(
+    "GKI_SOURCE_MIRROR", str(Path.home() / "SukiSU-Repo-Backup" / "repos"))
+
+
+def mirror_path(name: str) -> Optional[Path]:
+    """The bare mirror <name>.git, or None when mirrors are off or missing."""
+    if SOURCE_MIRROR_DIR.lower() in ("", "off", "0", "no", "none"):
+        return None
+    p = Path(SOURCE_MIRROR_DIR).expanduser() / f"{name}.git"
+    return p if (p / "HEAD").is_file() else None
+
+
+def mirror_url(name: str, upstream: str) -> str:
+    """file:// URL of the local mirror of a repo when it exists, else upstream."""
+    p = mirror_path(name)
+    return f"file://{p}" if p else upstream
 
 
 def get_susfs_version() -> str:
@@ -16,6 +45,20 @@ def get_susfs_version() -> str:
     # the branch that is built, flashed and released
     branches = ["gki-android13-5.15", "gki-android14-6.1", "gki-android15-6.6", "gki-android12-5.10", "main"]
     version_pattern = re.compile(r'#define\s+SUSFS_VERSION\s+"([^"]+)"')
+
+    local = mirror_path("susfs4ksu")
+    if local:
+        for branch in branches:
+            try:
+                content = subprocess.run(
+                    ["git", "--git-dir", str(local), "show",
+                     f"{branch}:kernel_patches/include/linux/susfs.h"],
+                    capture_output=True, text=True, timeout=30).stdout
+            except Exception:
+                continue
+            match = version_pattern.search(content or "")
+            if match:
+                return match.group(1)
 
     for branch in branches:
         try:
@@ -149,7 +192,9 @@ DEFAULT_KPM_KPIMG_SHA256 = "81f0169c7db62c377c2cff296f8ba768088f70b84946b3bfc082
 # KernelPatch 1c5b608) carry the same hashes on both servers, and the kpimg
 # / patch_linux downloads stay sha256-checked. SUSFS stays on GitLab - the
 # Forgejo susfs4ksu has no gki-android13-5.15 branch.
-SUKISU_FORGEJO = "https://git.zako.shirkneko.top:20004/shirkneko"
+# 2026-12-17: the server moved again, git.zako.shirkneko.top:20004 ->
+# git.nya.shirkneko.top:20003 (same repos, same hashes).
+SUKISU_FORGEJO = "https://git.nya.shirkneko.top:20003/shirkneko"
 
 
 def forgejo_raw_url(repo: str, ref: str, path: str) -> str:
@@ -161,7 +206,7 @@ def forgejo_raw_url(repo: str, ref: str, path: str) -> str:
     return f"{SUKISU_FORGEJO}/{repo}/raw/{ref}/{path}"
 
 
-KSU_REPO_CONFIG = {"repo_url": f"{SUKISU_FORGEJO}/SukiSU.git",
+KSU_REPO_CONFIG = {"repo_url": mirror_url("SukiSU", f"{SUKISU_FORGEJO}/SukiSU.git"),
                     "branch": "main",
                     "web_url": f"{SUKISU_FORGEJO}/SukiSU",
                     "setup_script": f"{SUKISU_FORGEJO}/SukiSU/raw/branch/main/kernel/setup.sh"}
@@ -185,24 +230,24 @@ KSU_REPO_CONFIG = {"repo_url": f"{SUKISU_FORGEJO}/SukiSU.git",
 # SUSFS_BRANCH_REPOS maps a kernel branch to the remote that actually has
 # it. Anything not listed falls back to SUSFS_REPO_CONFIG["repo_url"], and
 # the builder retries against SUSFS_UPSTREAM_URL if the primary clone fails.
-SUSFS_REPO_CONFIG = {"repo_url": "https://gitlab.com/simonpunk/susfs4ksu.git"}
-SUSFS_UPSTREAM_URL = "https://gitlab.com/simonpunk/susfs4ksu.git"
+SUSFS_REPO_CONFIG = {"repo_url": mirror_url("susfs4ksu", "https://gitlab.com/simonpunk/susfs4ksu.git")}
+SUSFS_UPSTREAM_URL = SUSFS_REPO_CONFIG["repo_url"]
 # Keys are BuildConfig.kernel_branch values, i.e. "gki-<android>-<kver>".
 SUSFS_BRANCH_REPOS = {
     "gki-android16-6.12": SUSFS_UPSTREAM_URL,
 }
 
 # SukiSU Patch repository configuration
-SUKISU_PATCH_REPO_CONFIG = {"repo_url": f"{SUKISU_FORGEJO}/SukiSU_Patch.git"}
+SUKISU_PATCH_REPO_CONFIG = {"repo_url": mirror_url("SukiSU_Patch", f"{SUKISU_FORGEJO}/SukiSU_Patch.git")}
 
 # AnyKernel3 repository configuration
-ANYKERNEL_CONFIG = {"repo_url": "https://github.com/WildPlusKernel/AnyKernel3.git", "branch": "gki-2.0"}
+ANYKERNEL_CONFIG = {"repo_url": mirror_url("AnyKernel3", "https://github.com/WildPlusKernel/AnyKernel3.git"), "branch": "gki-2.0"}
 
 # Kernel Patches repository configuration
-KERNEL_PATCHES_CONFIG = {"repo_url": "https://github.com/Tools-cx-app/kernel_patches.git"}
+KERNEL_PATCHES_CONFIG = {"repo_url": mirror_url("kernel_patches", "https://github.com/Tools-cx-app/kernel_patches.git")}
 
 # Baseband-guard configuration
-BBG_CONFIG = {"repo_url": "https://github.com/vc-teahouse/Baseband-guard.git",
+BBG_CONFIG = {"repo_url": mirror_url("Baseband-guard", "https://github.com/vc-teahouse/Baseband-guard.git"),
               "setup_script": "https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh"}
 
 # Toolchain configuration

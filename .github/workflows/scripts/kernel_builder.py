@@ -10,7 +10,7 @@ from typing import Optional, Callable
 from dataclasses import dataclass, field
 
 from config import (BuildConfig, KSU_REPO_CONFIG, SUSFS_REPO_CONFIG, SUKISU_PATCH_REPO_CONFIG,
-                   SUKISU_FORGEJO, forgejo_raw_url,
+                   SUKISU_FORGEJO, forgejo_raw_url, mirror_url, mirror_path,
                    DEFAULT_KSU_REF, SUSFS_UPSTREAM_URL, SUSFS_BRANCH_REPOS,
                    DEFAULT_KPM_REF, DEFAULT_KPM_KPIMG_SHA256,
                    ANYKERNEL_CONFIG, KERNEL_PATCHES_CONFIG, BBG_CONFIG, TOOLCHAIN_CONFIG,
@@ -96,7 +96,7 @@ KPM_PATCH_URL = forgejo_raw_url("SukiSU_Patch", KPM_PATCH_REF, "kpm/patch_linux"
 # The bridge (magic words + ABI) is read from the KernelPatch source of the
 # commit actually used (kernel/patch/sukisu/supercall.h) and compared with
 # SukiSU's kernel/extension/kpm/bridge.h before the long compile.
-KPM_REPO = f"{SUKISU_FORGEJO}/SukiSU_KernelPatch_patch.git"
+KPM_REPO = mirror_url("SukiSU_KernelPatch_patch", f"{SUKISU_FORGEJO}/SukiSU_KernelPatch_patch.git")
 KPM_KPIMG_DIR = Path(__file__).parent / "kpm"
 KPM_SUPERCALL_H = "kernel/patch/sukisu/supercall.h"   # relative to a KernelPatch checkout
 KPM_BRIDGE_KEYS = ("SUKISU_KPM_SUPERCALL_MAGIC", "SUKISU_KPM_SUPERCALL_MAGIC2",
@@ -110,7 +110,8 @@ KPM_BRIDGE_H = "KernelSU/kernel/extension/kpm/bridge.h"   # relative to work_dir
 # so check-release.sh can move it like the SukiSU/susfs pins; a one-off
 # --amneziawg-commit <full sha> overrides it. Never built unpinned.
 # What is changed in the upstream source: see prepare_amneziawg_src().
-AMNEZIAWG_REPO = "https://github.com/amnezia-vpn/amneziawg-linux-kernel-module.git"
+AMNEZIAWG_REPO = mirror_url("amneziawg-linux-kernel-module",
+                            "https://github.com/amnezia-vpn/amneziawg-linux-kernel-module.git")
 # Branches the integration has been compile- and boot-tested on. Others are
 # skipped (and marked so in PATCH_STATUS.json), never half-built.
 AMNEZIAWG_SUPPORTED = {("android13", "5.15")}
@@ -1381,7 +1382,20 @@ CONFIG_CIFS_XATTR=y
         # tree" (it built the day before, while main was still b938c53c).
         # Forgejo still serves such a commit when it is fetched by hash.
         self._prepare_ksu_clone(self.work_dir / "KernelSU", ksu_ref)
-        result = self._run_cmd(f"curl -LSsf {setup_url} | bash -s {ksu_ref}", check=False)
+        # setup.sh is read from that clone at the ref being built (same file
+        # as the raw URL, but no network needed; the URL is only the fallback
+        # when the clone can't show it, e.g. a very old ref without setup.sh).
+        local_setup = self._run_cmd(
+            f"git -C {self.work_dir / 'KernelSU'} cat-file -e {ksu_ref}:kernel/setup.sh",
+            check=False, capture_output=True)
+        if local_setup.returncode == 0:
+            logger.info(f"setup.sh taken from the SukiSU clone at {ksu_ref} "
+                        f"(origin {KSU_REPO_CONFIG['repo_url']})")
+            result = self._run_cmd(
+                f"git -C {self.work_dir / 'KernelSU'} show {ksu_ref}:kernel/setup.sh "
+                f"| bash -s {ksu_ref}", check=False)
+        else:
+            result = self._run_cmd(f"curl -LSsf {setup_url} | bash -s {ksu_ref}", check=False)
         if self.config.kernelsu_commit and result.returncode != 0:
             raise RuntimeError(
                 f"kernelsu_commit '{self.config.kernelsu_commit}' could not be "
@@ -1657,6 +1671,17 @@ CONFIG_CIFS_XATTR=y
                 f"silently misreports its own version."
             )
         text = pattern.sub(rf"\1 {local_count}", text, count=1)
+        # With the count pinned, the server answers are not needed any more:
+        # RELEASE_COMMITS (commit count) and KSU_RELEASE_VER (version name,
+        # "3.0.0-r1") are both curl calls to the Forgejo API, evaluated at
+        # every make pass. Empty them so the build never waits on that
+        # server; Kbuild then takes the version name from the newest v* tag
+        # of the clone (git_latest_tag), which is the same value.
+        for var in ("RELEASE_COMMITS", "KSU_RELEASE_VER"):
+            text, n = re.subn(rf"^({var}\s*:=).*\$\(CURL_BIN\).*$", r"\1",
+                              text, count=1, flags=re.MULTILINE)
+            if n:
+                logger.info(f"{target.name}: {var} no longer asks the SukiSU server")
         target.write_text(text)
 
         logger.info(
@@ -2012,7 +2037,23 @@ CONFIG_CIFS_XATTR=y
             self._mark("baseband_guard", "failed", "common/ missing")
             return
         self._chdir(common_dir)
-        self._run_cmd(f"wget -O- {BBG_CONFIG['setup_script']} | bash", check=False)
+        bbg_mirror = mirror_path("Baseband-guard")
+        if bbg_mirror:
+            # Offline: setup.sh clones github.com itself (BBG_REPO is fixed in
+            # the script) unless common/Baseband-guard is already a clone -
+            # then it only fetches its origin. Give it a clone of the mirror
+            # and run the mirror's setup.sh.
+            bbg_dir = common_dir / "Baseband-guard"
+            if (bbg_dir / ".git").is_dir():
+                self._run_cmd(f"git -C {bbg_dir} remote set-url origin {BBG_CONFIG['repo_url']}", check=False)
+            else:
+                if bbg_dir.exists():
+                    shutil.rmtree(bbg_dir)
+                self._run_cmd(f"git clone -q {BBG_CONFIG['repo_url']} {bbg_dir}", check=False)
+            logger.info(f"Baseband-guard from the local mirror {bbg_mirror}")
+            self._run_cmd(f"git --git-dir={bbg_mirror} show HEAD:setup.sh | bash", check=False)
+        else:
+            self._run_cmd(f"wget -O- {BBG_CONFIG['setup_script']} | bash", check=False)
         # Leave BBG's genheaders failure alone ('clang-14: ... "ld" doesn't
         # exist', 'mv: bad ./flask.h'). That noise is harmless:
         # security/selinux/Makefile generates flask.h / av_permissions.h

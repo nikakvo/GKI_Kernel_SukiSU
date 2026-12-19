@@ -35,7 +35,7 @@ also shipped in linux-firmware as `LICENCE.open-ath9k-htc-firmware`.
 
 The KernelPatch kernel image (`kpimg`) the build patches into the kernel for
 KPM support, unmodified. It comes from ShirkNeko's
-[SukiSU_KernelPatch_patch](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch)
+[SukiSU_KernelPatch_patch](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU_KernelPatch_patch)
 (a fork of [bmax121/KernelPatch](https://github.com/bmax121/KernelPatch)),
 licensed under the **GPL-2.0**, and is built from the commit named in
 `config.py` (`DEFAULT_KPM_REF`; the file name carries its first 7 characters)
