@@ -530,6 +530,66 @@ CONFIG_CIFS_XATTR=y
         icon = {"applied": "OK", "skipped": "SKIP", "failed": "FAIL"}.get(status, status)
         logger.info(f"[patch-status] {name}: {icon}" + (f" ({detail})" if detail else ""))
 
+    def _git_head(self, repo: Path) -> str:
+        """Full commit SHA checked out in `repo`, or "" when it is not a git
+        checkout (yet). Read-only, never raises."""
+        if not (repo / ".git").exists():
+            return ""
+        try:
+            r = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        sha = (r.stdout or "").strip()
+        return sha if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+    def _collect_sources(self) -> dict:
+        """The exact commit of every source this build used, read from the
+        checkouts themselves (not from the requested pins), so PATCH_STATUS.json
+        answers "which susfs / SukiSU / ... was this" without the build log.
+        Only sources that are already checked out are listed, so the early
+        (pre-compile) write and a failed build show what was known then."""
+        sources: dict = {}
+
+        def add(name: str, repo: Optional[Path], **extra):
+            sha = self._git_head(repo) if repo else ""
+            if sha:
+                sources[name] = {"commit": sha, **{k: v for k, v in extra.items() if v}}
+
+        common = self.work_dir / "common"
+        tag = ""
+        if self._git_head(common):
+            try:
+                r = subprocess.run(["git", "-C", str(common), "describe", "--tags", "--exact-match"],
+                                   capture_output=True, text=True, timeout=30)
+                tag = (r.stdout or "").strip() if r.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                tag = ""
+        add("kernel", common, tag=tag)
+        add("sukisu", self.work_dir / "KernelSU",
+            version_code=str(self.config.ksu_version_code or ""))
+        # Same key format as DEFAULT_SUSFS_PINS. With a split pin
+        # ("<kernel-ref>+<ksu-patch-ref>") the KernelSU-side patch came from
+        # a second commit: listed too.
+        add("susfs", self.susfs_dir,
+            branch=f"gki-{self.config.android_version}-{self.config.kernel_version}",
+            ksu_patch_commit=self.susfs_ksu_patch_ref or "")
+        if self.patch_status.get("amneziawg", {}).get("status") == "applied":
+            ref = (self.config.amneziawg_commit or "").strip().lower()
+            add("amneziawg", self.workspace / f"amneziawg-{ref[:12]}",
+                version=self._amneziawg_version or "")
+        kp = getattr(self, "_kpm", None)
+        if kp and re.fullmatch(r"[0-9a-f]{40}", str(kp.get("ref", ""))):
+            sources["kernelpatch"] = {"commit": kp["ref"],
+                                      "version": self._kpm_dotted(kp["version"]),
+                                      "kpimg": "built from source" if kp.get("built") else "from the repo"}
+        add("sukisu_patch", self.sukisu_patch_dir)
+        add("anykernel3", self.anykernel_dir)
+        add("kernel_patches", self.kernel_patches_dir)
+        if self.patch_status.get("baseband_guard", {}).get("status") == "applied":
+            add("baseband_guard", common / "Baseband-guard")
+        return sources
+
     def _write_patch_status(self):
         """Writes PATCH_STATUS.json into work_dir - picked up by the
         workflow's 'Record build result' step and later aggregated across
@@ -552,6 +612,7 @@ CONFIG_CIFS_XATTR=y
             # showing a mode that wasn't actually honored.
             "lto_mode": self._reported_lto_mode(is_legacy),
             "peak_mem_gb": round(self._peak_mem_used_mb / 1024, 1) if self._peak_mem_used_mb else None,
+            "sources": self._collect_sources(),
             "patches": self.patch_status,
         }
         report_path.write_text(_json.dumps(data, indent=2), encoding="utf-8")
