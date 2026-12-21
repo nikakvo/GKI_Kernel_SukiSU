@@ -817,7 +817,7 @@ kpm_report() {
         size="$(stat -c %s "$tmp/kernel/kpimg")"
         KPM_USE="$head"; KPM_NEW=1; KPMC_ARG=" --kpm-commit $head"
         ok "KernelPatch ${head:0:8} ($(kp_version_of "$head")): kpimg builds here ($size bytes), bridge matches SukiSU."
-        echo "        The build makes kpimg + kptools from it (falls back to ${PINNED_KPM_REF:0:8} if that fails)."
+        echo "        The build makes kpimg + kptools from it (stops if that fails - no fallback to ${PINNED_KPM_REF:0:8})."
     else
         tried "KernelPatch ${head:0:8}: kpimg does not build here. Last lines:"
         tail -n 4 "$log" 2>/dev/null | sed 's/^/        /'

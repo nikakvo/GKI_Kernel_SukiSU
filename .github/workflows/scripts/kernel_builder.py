@@ -6921,8 +6921,9 @@ CONFIG_CIFS_XATTR=y
           no bridge.h + default (kpimg has only the bridge)  -> stop, use --kpm-legacy
           no bridge.h + --kpm-legacy                         -> old way, fine
           bridge.h + default: --kpm-commit (or DEFAULT_KPM_REF) built and its
-            bridge == SukiSU's -> use it; otherwise fall back to the
-            known-good KernelPatch, which must match, else stop."""
+            bridge == SukiSU's -> use it; otherwise stop (no silent fallback
+            to the known-good KernelPatch; that one is built only when no
+            --kpm-commit is given, and it must match, else stop)."""
         self._kpm = None
         if not self.config.use_kpm or self.config.kernel_version == "6.6":
             return
@@ -6963,11 +6964,14 @@ CONFIG_CIFS_XATTR=y
             except self._KpmUnavailable as e:
                 why = str(e)
             if kp is None:
-                logger.warning("=" * 70)
-                logger.warning(f"KPM FALLBACK: KernelPatch {want[:12]} can't be used: {why}")
-                logger.warning(f"KPM FALLBACK: using the known-good KernelPatch {DEFAULT_KPM_REF[:12]} "
-                               f"(kpimg from the repo) instead")
-                logger.warning("=" * 70)
+                # No silent fallback: a build asked for this KernelPatch must
+                # contain it or stop. The known-good one is only used when it
+                # is asked for (no --kpm-commit, or --kpm-commit <DEFAULT_KPM_REF>).
+                self._mark("kpm_image_patch", "failed", f"KernelPatch {want[:12]} can't be used: {why}")
+                raise RuntimeError(
+                    f"KPM: the requested KernelPatch {want[:12]} can't be used: {why}. "
+                    f"Stopping - no fallback to the known-good {DEFAULT_KPM_REF[:12]}. Fix the "
+                    f"cause, or build the known-good one on purpose by leaving out --kpm-commit.")
         if kp is None:
             kp = self._kpm_prepare(DEFAULT_KPM_REF)
             kp["fallback"] = f"{want[:12]} not used: {why}" if why else ""
