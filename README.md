@@ -168,9 +168,15 @@ No. This is a personal build for my own phone, shared as is, without support. Th
 
 Not a kernel bug. A privileged Linux container that runs systemd (for example Ubuntu 24.04 in [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)) applies the distro's `/usr/lib/sysctl.d/50-pid-max.conf` to the whole phone and raises `kernel.pid_max` from Android's 32768 to 4194304. Once process IDs go above 65535, 32-bit apps hang on their splash screen at start (32-bit Android keeps the lock owner's thread ID in 16 bits), and soon every other app start hangs too. A reboot helps only for a while.
 
-- Check: `su -c '/system/bin/cat /proc/sys/kernel/pid_max'` must print `32768`.
-- Fix 1, in the container's terminal (Droidspaces): `sudo ln -sf /dev/null /etc/sysctl.d/50-pid-max.conf` (systemd then never applies it again; `ls -l /etc/sysctl.d/50-pid-max.conf` must show a link to `/dev/null`).
-- Fix 2, in Termux on the phone: `su -c 'echo 32768 > /proc/sys/kernel/pid_max'`, and reboot once if apps are already stuck.
+- Fix in the Droidspaces terminal - run all steps, in this order (one alone is not enough). If you are root in the container, run the commands without `sudo`.
+  1. Stop the container from raising the value again (only containers that run systemd, for example Ubuntu): `sudo ln -sf /dev/null /etc/sysctl.d/50-pid-max.conf`
+  2. Set the value back now: `echo 32768 | sudo tee /proc/sys/kernel/pid_max`
+  3. Reboot the phone once (processes that already have a high ID stay alive until then).
+  4. Check after the reboot, with the container started again: `cat /proc/sys/kernel/pid_max` must print `32768`.
+- If you prefer Termux: step 1 must still be run in the container, steps 2 and 4 work in Termux too (the value is shared by the whole phone):
+  - Step 2: `su -c 'echo 32768 > /proc/sys/kernel/pid_max'`
+  - Step 4: `su -c '/system/bin/cat /proc/sys/kernel/pid_max'` must print `32768`.
+- Why both step 1 and step 2: step 1 alone leaves the high value until a reboot, step 2 alone is undone the next time the container starts.
 
 Any file in `/etc/sysctl.d` or `/usr/lib/sysctl.d` of a privileged container changes the Android kernel itself: check them after distro updates.
 
