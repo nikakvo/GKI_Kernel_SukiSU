@@ -163,8 +163,8 @@ ANDROID_KERNEL_MAP = {
 # a hash is valid on exactly one). Branches not listed build from HEAD.
 # android13-5.15 is built, flashed and daily-driven; 6.1 / 6.6 are
 # verified to patch (incl. _recover_susfs_init_c) but not device-tested.
-DEFAULT_KSU_REF = "4d2be92086794b33afad813e7e032dab99a97623"
-DEFAULT_KSU_VERSION_CODE = 35198
+DEFAULT_KSU_REF = "0635e35c6e6348f3be3502b1cadc56dfa9684ba5"
+DEFAULT_KSU_VERSION_CODE = 35204
 DEFAULT_SUSFS_PINS = {
     "gki-android13-5.15": "50603784323cff57fac4bd751429c6b7b88b83dd",
     "gki-android14-6.1": "273ae364c5b7c92ceb15634c9f075b6fc0501048",
@@ -182,8 +182,8 @@ DEFAULT_AMNEZIAWG_REF = "63ed35de3d3f135b17e8eae0b84949e7700303be"
 # built from source (kpimg + kptools) and falls back to this pair when that
 # fails. check-release.sh proposes the newest KernelPatch and, on answer 1,
 # copies the kpimg that build made into kpm/ and rewrites both lines.
-DEFAULT_KPM_REF = "dcd905d4f484040fb3fa119b555702c2b4c701bc"
-DEFAULT_KPM_KPIMG_SHA256 = "81f0169c7db62c377c2cff296f8ba768088f70b84946b3bfc082a15ef3f945dd"
+DEFAULT_KPM_REF = "79f1460fbdb1607c9dc38ae8a90d0f7f090e8511"
+DEFAULT_KPM_KPIMG_SHA256 = "397c3a6c5d1c8c087ffb59d12d3026cade48768b25b2cc8adc42f387aedddb55"
 
 # SukiSU-Nova moved to ShirkNeko's own Forgejo server on 2026-11-16
 # (github.com/SukiSU-Nova/SukiSU-Nova stopped at c60f21b9 / 30000). SukiSU,
