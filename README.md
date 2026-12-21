@@ -219,7 +219,7 @@ The **Kernel Build** (one version) and **Build Kernels** (whole matrix) workflow
 
 Building from a fork: press **Sync fork** on your fork's GitHub page after every new release here, so your workflows get the same pins as that release.
 
-Kernel versions and Google tags come from `.github/workflows/config/matrix.json`, kept current by `update_matrix.py` and the scheduled **update-matrix** workflow. A sub_level that has no Google tag yet (like 223) is pinned to the newest commit for it on the `-lts` branch, and the default build uses that commit.
+Kernel versions and Google tags come from `.github/workflows/config/matrix.json`, kept current by `update_matrix.py` and the scheduled **update-matrix** workflow. A sub_level that has no Google tag yet is pinned to the newest commit for it on the `-lts` branch. The newest sub_level always follows the head of the `-lts` branch, even after Google tags it: Google keeps merging fixes into the branch after the `_r00` tag, so the entry holds the head commit while it is newer than the tag and switches back to the official tag once a tag points at the head. The default build uses that entry. Run locally, `check-release.sh` runs `update_matrix.py` first (about 2-3 minutes; `--no-matrix` skips it), so menu option 1 of the build command it prints takes Google's newest kernel commit.
 
 ---
 

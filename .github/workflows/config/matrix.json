@@ -32,7 +32,7 @@
         {"sub_level": "273", "os_patch_level": "2026-10", "kernel_tag": "c96fa853ba9f8ddb6fc6431f65f52ec92dca2a8e", "lts": true, "enabled": false},
         {"sub_level": "274", "os_patch_level": "2026-10", "kernel_tag": "fe5a4d6b749450036ca627eb3fb3a5d706a0a5ee", "lts": true, "enabled": false},
         {"sub_level": "275", "os_patch_level": "2026-10", "kernel_tag": "f629198631572abfcb6c87aecea2a8d7a791f0b1", "lts": true, "enabled": false},
-        {"sub_level": "276", "os_patch_level": "2026-10", "kernel_tag": "android12-5.10.276_r00", "lts": true, "enabled": false}
+        {"sub_level": "276", "os_patch_level": "2026-10", "kernel_tag": "5d61024e7d2e8ef69dfa5406dd20dc91c28b7f95", "lts": true, "enabled": false}
     ],
     "android13-5.15": [
         {"sub_level": "153", "os_patch_level": "2024-09", "kernel_tag": "android13-5.15-2024-09_r8", "enabled": false},
@@ -73,8 +73,8 @@
         {"sub_level": "224", "os_patch_level": "2026-09", "kernel_tag": "8fb4e49823e12a86db37b3ce45e1874b91801751", "lts": true, "enabled": false},
         {"sub_level": "225", "os_patch_level": "2026-09", "kernel_tag": "8d27ba469922adb9e09af9426aae8887678cba24", "lts": true, "enabled": false},
         {"sub_level": "226", "os_patch_level": "2026-09", "kernel_tag": "e28868f8bb7c1f2308b230918582cda80bf3afbf", "lts": true, "enabled": false},
-        {"sub_level": "227", "os_patch_level": "2026-09", "kernel_tag": "android13-5.15.227_r00", "lts": true, "enabled": true},
-        {"sub_level": "223", "os_patch_level": "2026-12", "kernel_tag": "android13-5.15-2026-12_r1", "enabled": false}
+        {"sub_level": "227", "os_patch_level": "2026-09", "kernel_tag": "8b79ce9d46441da0afd983e2c79886da5d8d0ae8", "lts": true, "enabled": true},
+        {"sub_level": "223", "os_patch_level": "2026-12", "kernel_tag": "android13-5.15-2026-12_r2", "enabled": false}
     ],
     "android14-6.1": [
         {"sub_level": "93", "os_patch_level": "2024-09", "kernel_tag": "android14-6.1-2024-09_r14", "enabled": false},
@@ -287,7 +287,7 @@
         {"sub_level": "65", "os_patch_level": "2026-09", "kernel_tag": "9addb85bc47889803c2cba729a1f4db6f2d44ca6", "lts": true, "enabled": false},
         {"sub_level": "66", "os_patch_level": "2026-09", "kernel_tag": "f1d0ce789e6151fd6f0a2f5bbcbc8caa7e4c30cd", "lts": true, "enabled": false},
         {"sub_level": "67", "os_patch_level": "2026-09", "kernel_tag": "3a182c7628ca5d85d08438b5772e0033a5a6b35a", "lts": true, "enabled": false},
-        {"sub_level": "39", "os_patch_level": "2026-12", "kernel_tag": "android17-6.18-2026-12_r3", "enabled": false},
+        {"sub_level": "39", "os_patch_level": "2026-12", "kernel_tag": "android17-6.18-2026-12_r4", "enabled": false},
         {"sub_level": "68", "os_patch_level": "2026-12", "kernel_tag": "android17-6.18.68_r00", "lts": true, "enabled": false}
     ]
 }

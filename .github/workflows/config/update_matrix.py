@@ -29,6 +29,12 @@ already accepts a SHA as kernel_tag. Once Google publishes the real
 _r00 tag for that sub_level, the entry is upgraded to it automatically.
 Such SHA entries always move to the newest commit for their sub_level,
 enabled ones too (the default build reads its kernel_tag from here).
+
+Newest sub_level follows the branch head: the highest SUBLEVEL on the
+-lts branch keeps receiving ANDROID:/UPSTREAM: fixes after its _r00 tag
+(merged into the -lts branch). Its entry is pinned to the branch head
+SHA whenever the head is newer than the sub_level's latest tag, and goes
+back to the official tag as soon as a tag points at the head again.
 This uses a small local partial clone (commits + trees, no file
 contents) in .ack-cache/ next to this script, refreshed on every run.
 
@@ -87,6 +93,9 @@ DOT_TAG_RE = re.compile(r'^(android1[2-7])-(5\.10|5\.15|6\.1|6\.6|6\.12|6\.18)\.
 # window and gets silently overwritten/downgraded by it.
 _SHA_RE = re.compile(r'^[0-9a-fA-F]{7,40}$')
 
+# {tag_name: commit_sha} filled by fetch_tags() (annotated tags peeled).
+TAG_COMMITS: dict[str, str] = {}
+
 
 def is_lts_style_tag(kernel_tag: str) -> bool:
     """True if this kernel_tag identifies an LTS-merge build - either a
@@ -125,9 +134,13 @@ def fetch_tags() -> list[str]:
     for line in result.stdout.splitlines():
         if "refs/tags/" not in line:
             continue
-        tag = line.split("refs/tags/", 1)[1]
+        sha, ref = line.split("\t", 1) if "\t" in line else line.split(None, 1)
+        tag = ref.split("refs/tags/", 1)[1]
         if tag.endswith("^{}"):
+            # Annotated tag: the peeled line carries the commit SHA.
+            TAG_COMMITS[tag[:-3]] = sha.strip()
             continue
+        TAG_COMMITS.setdefault(tag, sha.strip())
         tags.append(tag)
     print(f"Found {len(tags)} tags total.")
     return tags
@@ -427,9 +440,44 @@ def main():
         elif dash_by_patch:
             fallback_patch = sorted(dash_by_patch.keys())[-1]
 
+        # Walk the -lts branch first: the newest sub_level follows the
+        # branch head even when it already has an official tag.
+        lts_branch = f"{android}-{kernel}-lts"
+        untagged = {}
+        head_sub = head_sha = None
+        scan_failed = False
+        if lts_branch in lts_heads:
+            for attempt in (1, 2):
+                try:
+                    untagged = find_untagged_lts_sublevels(lts_branch)
+                    break
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                    stderr = (getattr(e, "stderr", "") or "").strip()
+                    if attempt == 1:
+                        print(f"  ! {lts_branch} scan failed ({stderr or e}), retrying once...")
+                        time.sleep(3)
+                        continue
+                    warnings.append(f"{matrix_key}: untagged LTS scan failed ({e}) {stderr} - "
+                                    f"SHA-pinned entries left unchanged")
+                    untagged = {}
+                    scan_failed = True
+            if untagged:
+                head_sub = max(untagged, key=int)
+                head_sha = untagged[head_sub]
+
         for sub_level, (respin, tag) in sorted(latest_lts.get((android, kernel), {}).items(), key=lambda kv: int(kv[0])):
             print(f"{matrix_key} / sub_level {sub_level} (LTS): latest respin is r{respin} ({tag})")
+            if sub_level == head_sub:
+                tag_sha = TAG_COMMITS.get(tag, "")
+                if tag_sha.lower() != head_sha.lower():
+                    print(f"{matrix_key} / sub_level {sub_level} (LTS): {lts_branch} head "
+                          f"{head_sha[:12]} is newer than {tag} ({tag_sha[:12] or '?'}) - using the head")
+                    tag = head_sha
             existing = dot_by_sub.get(sub_level)
+            if scan_failed and existing is not None and _SHA_RE.match(existing.get("kernel_tag", "")):
+                # Without the branch scan we cannot tell whether the pinned
+                # head is still newer than the tag: never step back blindly.
+                continue
             if existing is None:
                 if fallback_patch is None:
                     warnings.append(
@@ -460,22 +508,15 @@ def main():
                     existing["lts"] = True
 
         # --- untagged sub_levels on the -lts branch (pinned by SHA) ---
-        lts_branch = f"{android}-{kernel}-lts"
-        if lts_branch in lts_heads:
+        if untagged:
             tagged_subs = [int(s) for s in latest_lts.get((android, kernel), {})]
             tagged_subs += [int(e["sub_level"]) for e in entries
                             if DOT_TAG_RE.match(e.get("kernel_tag", ""))]
             max_tagged = max(tagged_subs, default=0)
-            try:
-                untagged = find_untagged_lts_sublevels(lts_branch)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                stderr = getattr(e, "stderr", "") or ""
-                warnings.append(f"{matrix_key}: untagged LTS scan failed ({e}) {stderr.strip()}")
-                untagged = {}
 
             for sub_level, sha in sorted(untagged.items(), key=lambda kv: int(kv[0])):
                 if int(sub_level) <= max_tagged:
-                    continue  # official tags cover this range
+                    continue  # official tags cover this range (head handled above)
                 print(f"{matrix_key} / sub_level {sub_level} (LTS, untagged): {lts_branch} @ {sha[:12]}")
                 existing = dot_by_sub.get(sub_level)
                 if existing is None:

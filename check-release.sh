@@ -83,6 +83,11 @@ BUILDER_DIR="$SCRIPT_DIR/.github/workflows/scripts"
 CONFIG_PY="$BUILDER_DIR/config.py"
 ASK=1
 PUSH=1
+# Local runs refresh matrix.json first, so build-kernel.sh menu option 1
+# always gets Google's newest kernel commit. CI keeps the committed matrix
+# (the update-matrix workflow refreshes that one).
+MATRIX_UPDATE=1
+[ -n "${GITHUB_ACTIONS:-}" ] && MATRIX_UPDATE=0
 SUSFS_FORCE=""
 KSU_FORCE=""
 KSU_FROM_CI=""
@@ -93,6 +98,7 @@ while [ $# -gt 0 ]; do
         --cache)  CACHE="$2"; shift 2 ;;
         --no-ask) ASK=0; shift ;;
         --no-push) PUSH=0; shift ;;
+        --no-matrix) MATRIX_UPDATE=0; shift ;;
         --susfs)  [ $# -ge 2 ] || { echo "--susfs needs a susfs commit" >&2; exit 1; }
                   SUSFS_FORCE="$2"; shift 2 ;;
         --ksu)    [ $# -ge 2 ] || { echo "--ksu needs a SukiSU commit (or main)" >&2; exit 1; }
@@ -100,6 +106,7 @@ while [ $# -gt 0 ]; do
         -h|--help)
             echo "Usage: $0 [--branch gki-android13-5.15|gki-android14-6.1|gki-android15-6.6] [--cache DIR] [--no-ask] [--no-push]"
             echo "          [--no-push]          answer 1 commits config.py but does not push"
+            echo "          [--no-matrix]        do not refresh matrix.json (update_matrix.py) before printing the command"
             echo "          [--susfs <commit>]   test this susfs commit instead of the branch HEAD"
             echo "          [--ksu <commit>]     test this SukiSU commit instead of main HEAD"
             exit 0 ;;
@@ -1399,6 +1406,30 @@ case "$BRANCH" in
 esac
 # Kernel commit menu option 1 builds: the matrix.json row of build-kernel.sh's
 # SUB_LEVEL (update_matrix.py keeps it on the newest commit for that sub_level).
+MATRIX_STATE=""
+if [ "$BRANCH" = "gki-android13-5.15" ] && [ "$MATRIX_UPDATE" = 1 ]; then
+    MATRIX_DIR="$SCRIPT_DIR/.github/workflows/config"
+    MATRIX_LOG="${TMPDIR:-/tmp}/check-release-update-matrix.log"
+    echo ""
+    echo "Refreshing matrix.json from Google (update_matrix.py, ~2-3 min)..."
+    if (cd "$MATRIX_DIR" && python3 update_matrix.py) > "$MATRIX_LOG" 2>&1; then
+        if grep -q "matrix.json updated" "$MATRIX_LOG"; then
+            ok "matrix.json refreshed:"
+            grep -E '^\s+[~+] ' "$MATRIX_LOG" | sed 's/^ */        /'
+            MATRIX_STATE="refreshed now"
+        else
+            ok "matrix.json already has Google's newest commits."
+            MATRIX_STATE="checked now, up to date"
+        fi
+        if grep -q "untagged LTS scan failed" "$MATRIX_LOG"; then
+            warn "Google's -lts branch could not be read - the kernel commit may not be the newest (log: $MATRIX_LOG)"
+            MATRIX_STATE="branch scan FAILED - may not be the newest"
+        fi
+    else
+        warn "update_matrix.py failed (log: $MATRIX_LOG) - using matrix.json as it is."
+        MATRIX_STATE="refresh FAILED - may not be the newest"
+    fi
+fi
 if [ "$BRANCH" = "gki-android13-5.15" ]; then
     DEF_SUB="$(sed -n 's/^SUB_LEVEL="\([0-9]*\)".*/\1/p' "$SCRIPT_DIR/build-kernel.sh" 2>/dev/null | head -n 1)"
     DEF_TAG="$(python3 - "$SCRIPT_DIR/.github/workflows/config/matrix.json" "$DEF_SUB" <<'PY' 2>/dev/null
@@ -1415,7 +1446,11 @@ PY
     [ -n "$DEF_TAG" ] && \
         # A raw commit SHA is shortened to 12 characters, a tag name is shown whole.
         if [[ "$DEF_TAG" =~ ^[0-9a-f]{40}$ ]]; then DEF_TAG_SHOW="${DEF_TAG:0:12}"; else DEF_TAG_SHOW="$DEF_TAG"; fi
-        MENU="menu option 1: kernel 5.15.$DEF_SUB @ $DEF_TAG_SHOW (matrix.json - run update_matrix.py first for the newest)"
+        if [ -n "$MATRIX_STATE" ]; then
+            MENU="menu option 1: kernel 5.15.$DEF_SUB @ $DEF_TAG_SHOW (matrix.json, $MATRIX_STATE)"
+        else
+            MENU="menu option 1: kernel 5.15.$DEF_SUB @ $DEF_TAG_SHOW (matrix.json - run update_matrix.py first for the newest)"
+        fi
 fi
 
 if [ "$VERDICT" != "STOP" ] && grep -qF "$CAND_SHA $SUSFS_USE " "$BROKEN" 2>/dev/null; then
