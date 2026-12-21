@@ -486,12 +486,37 @@ MAIN_UAPI="$(uapi_of origin/main)"; : "${MAIN_UAPI:=?}"
 # tag is only shown for reference (handy for the release notes).
 #
 # Default since 35196: the commit of the newest OFFICIAL manager build, i.e.
-# the "manager-ci" tag ShirkNeko moves with every manager CI release
-# (codeberg.org/zako_nya/SukiSU/releases/tag/manager-ci). main can be a few
-# manager-only commits ahead with no official APK for them yet, and kernel
-# and manager must show the same version. "--ksu main" builds main HEAD.
+# the "manager-ci" release on SukiSU-Nova's Forgejo
+# ($FORGEJO/SukiSU/releases/tag/manager-ci; on Codeberg zako_nya/SukiSU until
+# 35201). main can be a few manager-only commits ahead with no official APK
+# for them yet, and kernel and manager must show the same version.
+# "--ksu main" builds main HEAD.
+# The commit is read from the release text ("- Commit: `<sha>`"): since the
+# move back to Forgejo (35204) the git tag "manager-ci" is no longer moved
+# with the release and points at an older commit. The git tag is only the
+# fallback when the release text can't be read.
+manager_ci_sha() {
+    local rel="${MIRROR%/repos}/releases/SukiSU/releases.json" json=""
+    case "$MIRROR" in off|OFF|0|no|none|"") rel="" ;; esac
+    if [ -n "$rel" ] && [ -f "$rel" ]; then
+        json="$(jq -r '.[] | select(.tag_name=="manager-ci") | .body' "$rel" 2>/dev/null)"
+    else
+        json="$(curl -fsS -m 30 "${FORGEJO%/shirkneko}/api/v1/repos/shirkneko/SukiSU/releases/tags/manager-ci" 2>/dev/null \
+            | jq -r '.body' 2>/dev/null)"
+    fi
+    printf '%s\n' "$json" | grep -m1 -oE 'Commit: `[0-9a-f]{40}`' | grep -oE '[0-9a-f]{40}'
+}
 CAND_SHA="$MAIN_SHA"; CAND_LABEL="main"
-CI_SHA="$(sha_of "$SUKI" manager-ci)"
+CI_SHA=""
+CI_REL_SHA="$(manager_ci_sha)"
+if [ -n "$CI_REL_SHA" ]; then
+    CI_SHA="$(sha_of "$SUKI" "$CI_REL_SHA")"
+    [ -z "$CI_SHA" ] && warn "manager-ci release names commit ${CI_REL_SHA:0:8}, not in the SukiSU clone (run suki-backup-sync)"
+fi
+if [ -z "$CI_SHA" ]; then
+    CI_SHA="$(sha_of "$SUKI" manager-ci)"
+    [ -n "$CI_SHA" ] && warn "manager-ci release text not readable - using the git tag manager-ci (${CI_SHA:0:8}), check its version against the APK"
+fi
 if [ "$KSU_FORCE" = "main" ]; then
     KSU_FORCE=""
 elif [ -z "$KSU_FORCE" ] && [ -n "$CI_SHA" ] \
