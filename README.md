@@ -107,6 +107,7 @@ fastboot flash boot_ab <your-backup-boot.img>
 6. [How do I know a feature is working?](#faq-features)
 7. [My phone doesn't boot after flashing](#faq-noboot)
 8. [Can you add support for my device or build it for me?](#faq-support)
+9. [32-bit apps hang on a white screen when a Linux container runs](#faq-pidmax)
 
 <a id="faq-detectors"></a>
 ### 1. Does it pass Duck Detector (or any other detector)?
@@ -161,6 +162,17 @@ Hold **Power + Volume Down** for fastboot and flash your backup - see [Emergency
 ### 8. Can you add support for my device or build it for me?
 
 No. This is a personal build for my own phone, shared as is, without support. The whole build system is in this repo - see [Building it yourself](#building-it-yourself) to build for your own kernel version.
+
+<a id="faq-pidmax"></a>
+### 9. 32-bit apps hang on a white screen when a Linux container runs
+
+Not a kernel bug. A privileged Linux container that runs systemd (for example Ubuntu 24.04 in [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)) applies the distro's `/usr/lib/sysctl.d/50-pid-max.conf` to the whole phone and raises `kernel.pid_max` from Android's 32768 to 4194304. Once process IDs go above 65535, 32-bit apps hang on their splash screen at start (32-bit Android keeps the lock owner's thread ID in 16 bits), and soon every other app start hangs too. A reboot helps only for a while.
+
+- Check: `su -c '/system/bin/cat /proc/sys/kernel/pid_max'` must print `32768`.
+- Fix 1, in the container's terminal (Droidspaces): `sudo ln -sf /dev/null /etc/sysctl.d/50-pid-max.conf` (systemd then never applies it again; `ls -l /etc/sysctl.d/50-pid-max.conf` must show a link to `/dev/null`).
+- Fix 2, in Termux on the phone: `su -c 'echo 32768 > /proc/sys/kernel/pid_max'`, and reboot once if apps are already stuck.
+
+Any file in `/etc/sysctl.d` or `/usr/lib/sysctl.d` of a privileged container changes the Android kernel itself: check them after distro updates.
 
 ---
 
