@@ -28,9 +28,11 @@
 #   4. prints the exact ./build-kernel.sh command to run,
 #   5. remembers that suggestion, and on the NEXT run asks whether you built,
 #      flashed and tested it - answer 1 and it updates the known-good pins
-#      in config.py by itself, commits ONLY config.py ("Pin SukiSU <code> +
+#      in config.py by itself, commits config.py ("Pin SukiSU <code> +
 #      susfs <sha7>") and pushes main to origin (--no-push: commit only,
-#      nothing pushed). If config.py already had other local edits it saves
+#      nothing pushed). A matrix.json that was updated goes into the same
+#      commit when PATCH_STATUS.json shows that the build used its kernel.
+#      If config.py already had other local edits it saves
 #      the pins but commits nothing - you commit by hand then.
 #   5b. --susfs <commit> tests that one susfs commit instead of the branch
 #      HEAD (e.g. an older one that made a good kernel) and prints the
@@ -106,7 +108,7 @@ while [ $# -gt 0 ]; do
                   KSU_FORCE="$2"; shift 2 ;;
         -h|--help)
             echo "Usage: $0 [--branch gki-android13-5.15|gki-android14-6.1|gki-android15-6.6] [--cache DIR] [--no-ask] [--no-push]"
-            echo "          [--no-push]          answer 1 commits config.py but does not push"
+            echo "          [--no-push]          answer 1 commits config.py (and an updated matrix.json) but does not push"
             echo "          [--matrix]           refresh matrix.json (update_matrix.py) first, without asking"
             echo "          [--no-matrix]        keep matrix.json as it is, without asking"
             echo "          [--susfs <commit>]   test this susfs commit instead of the branch HEAD"
@@ -136,48 +138,6 @@ done
     echo "kernel_builder.py not found at $BUILDER_DIR" >&2
     echo "Run this script from the repo root (next to build-kernel.sh)." >&2
     exit 1; }
-
-# ---- matrix.json: refresh from Google or keep --------------------------------
-# build-kernel.sh menu option 1 builds the kernel commit matrix.json holds
-# for its SUB_LEVEL; update_matrix.py moves it to Google's newest commit.
-MATRIX_STATE=""
-if [ "$BRANCH" = "gki-android13-5.15" ]; then
-    if [ -z "$MATRIX_UPDATE" ]; then
-        if [ "$ASK" = 1 ] && [ -t 0 ] && [ -z "${GITHUB_ACTIONS:-}" ]; then
-            echo
-            echo "${B}matrix.json${N} (kernel commit for build-kernel.sh menu option 1)"
-            echo "    1) Update matrix first   - take Google's newest commit (~2-3 min)"
-            echo "    2) Continue              - use the matrix as it is"
-            read -rp "  Choice [1/2, Enter = 2]: " ans
-            [ "$ans" = 1 ] && MATRIX_UPDATE=1 || MATRIX_UPDATE=0
-        else
-            MATRIX_UPDATE=0
-        fi
-    fi
-    if [ "$MATRIX_UPDATE" = 1 ]; then
-        MATRIX_LOG="${TMPDIR:-/tmp}/check-release-update-matrix.log"
-        echo "Refreshing matrix.json from Google (update_matrix.py)..."
-        if (cd "$SCRIPT_DIR/.github/workflows/config" && python3 update_matrix.py) > "$MATRIX_LOG" 2>&1; then
-            if grep -q "matrix.json updated" "$MATRIX_LOG"; then
-                ok "matrix.json refreshed:"
-                grep -E '^\s+[~+] ' "$MATRIX_LOG" | sed 's/^ */        /'
-                MATRIX_STATE="refreshed now"
-            else
-                ok "matrix.json already has Google's newest commits."
-                MATRIX_STATE="checked now, up to date"
-            fi
-            if grep -q "untagged LTS scan failed" "$MATRIX_LOG"; then
-                warn "Google's -lts branch could not be read - the kernel commit may not be the newest (log: $MATRIX_LOG)"
-                MATRIX_STATE="branch scan FAILED - may not be the newest"
-            fi
-        else
-            warn "update_matrix.py failed (log: $MATRIX_LOG) - using matrix.json as it is."
-            MATRIX_STATE="refresh FAILED - may not be the newest"
-        fi
-    else
-        MATRIX_STATE="not refreshed this run"
-    fi
-fi
 
 # ---- known-good pins, read from config.py ------------------------------------
 # ast, not import: importing config.py does a network fetch at import time.
@@ -270,6 +230,50 @@ touch "$BROKEN"
 AWG_BROKEN="$CACHE/broken-amneziawg"
 touch "$AWG_BROKEN"
 
+MATRIX_JSON="$SCRIPT_DIR/.github/workflows/config/matrix.json"
+MATRIX_REL=".github/workflows/config/matrix.json"
+DEF_SUB="$(sed -n 's/^SUB_LEVEL="\([0-9]*\)".*/\1/p' "$SCRIPT_DIR/build-kernel.sh" 2>/dev/null | head -n 1)"
+# kernel_tag of the enabled android13-5.15 row build-kernel.sh menu option 1
+# uses (matrix.json text on stdin); nothing when there isn't exactly one.
+default_kernel_tag() {
+    python3 -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin).get("android13-5.15", [])
+except Exception:
+    sys.exit(0)
+rows = [r for r in rows if str(r.get("sub_level")) == sys.argv[1] and r.get("enabled")]
+if len(rows) == 1:
+    print(rows[0].get("kernel_tag", ""))
+' "$DEF_SUB" 2>/dev/null
+}
+matrix_tag_now()  { default_kernel_tag < "$MATRIX_JSON"; }
+matrix_tag_head() { git -C "$SCRIPT_DIR" show "HEAD:$MATRIX_REL" 2>/dev/null | default_kernel_tag; }
+short_tag() { if [[ "$1" =~ ^[0-9a-f]{40}$ ]]; then echo "${1:0:12}"; else echo "$1"; fi; }
+
+# Did a build of this SukiSU + susfs really use this kernel? Read from the
+# "sources" block of the builds' PATCH_STATUS.json (the commits checked out).
+tested_kernel() {   # $1=ksu sha  $2=susfs sha (kernel-side part)  $3=kernel_tag from matrix.json
+    local f
+    for f in "$HOME"/gki-workspace/*/PATCH_STATUS.json; do
+        [ -f "$f" ] || continue
+        python3 - "$f" "$1" "$2" "$3" <<'PY' && return 0
+import json, sys
+path, ksu, susfs, tag = sys.argv[1:]
+try:
+    src = json.load(open(path)).get("sources", {})
+except Exception:
+    sys.exit(1)
+k = src.get("kernel", {})
+ok = (src.get("sukisu", {}).get("commit") == ksu
+      and src.get("susfs", {}).get("commit") == susfs
+      and tag != "" and tag in (k.get("commit"), k.get("tag")))
+sys.exit(0 if ok else 1)
+PY
+    done
+    return 1
+}
+
 save_pins() {   # $1=ksu sha  $2=susfs sha  $3=version code  [$4=amneziawg sha] [$5=kpm sha $6=kpimg sha256] -> edits config.py
     # temp file in the same dir so the final mv is an atomic rename
     local tmp; tmp="$(mktemp "$BUILDER_DIR/.config.py.XXXXXX")" || return 1
@@ -326,25 +330,28 @@ PY
     mv -f "$tmp" "$CONFIG_PY"
 }
 
-commit_pins() {   # $1=commit message  $2=1 if config.py had no other edits  [$3=version code] [more paths: kpm/ files]
+commit_pins() {   # $1=commit message  $2=1 if config.py had no other edits  [$3=version code] [more paths: matrix.json, kpm/ files]
     local g=(git -C "$SCRIPT_DIR") br sha msg="$1" clean="$2" code="${3:-}" what="config.py only"
     shift 3 2>/dev/null || shift $#
     if [ "$clean" != 1 ]; then
         warn "config.py had other local edits (or this is not a git clone) -"
-        echo "        nothing committed. Commit and push config.py${1:+ and kpm/} by hand."
+        echo "        nothing committed. Commit and push it by hand${1:+, with:}"
+        [ $# -gt 0 ] && printf '          %s\n' "${@#"$SCRIPT_DIR"/}"
         return 0
     fi
-    if "${g[@]}" diff --quiet HEAD -- "$CONFIG_PY"; then
+    if "${g[@]}" diff --quiet HEAD -- "$CONFIG_PY" "$@"; then
         info "config.py already holds these pins - nothing to commit."
         return 0
     fi
     if [ $# -gt 0 ]; then
         # new kpimg must be known to git before a commit with paths can take it
         "${g[@]}" add -- "$@" 2>/dev/null
-        what="config.py + kpm/"
+        what="config.py"
+        case " $* " in *"/matrix.json "*) what="$what + matrix.json" ;; esac
+        case " $* " in *"/kpm/kpimg-"*) what="$what + kpm/" ;; esac
     fi
     if ! "${g[@]}" commit -q -m "$msg" -- "$CONFIG_PY" "$@"; then
-        warn "git commit failed - config.py is saved, commit and push it by hand."
+        warn "git commit failed - the files are saved, commit and push them by hand."
         return 0
     fi
     sha="$("${g[@]}" rev-parse --short HEAD)"
@@ -389,14 +396,20 @@ PY
 
 if [ -s "$PENDING" ]; then
     # 5th field (AmneziaWG sha) is empty in files written by older versions,
-    # 6th (KernelPatch sha) is new since 2026-12-01; "-" = none
-    read -r P_KSU P_SUSFS P_CODE P_DATE P_AWG P_KPM < "$PENDING"
+    # 6th (KernelPatch sha) is new since 2026-12-01, 7th (kernel_tag, when
+    # matrix.json moved) since 2026-12-24; "-" = none
+    read -r P_KSU P_SUSFS P_CODE P_DATE P_AWG P_KPM P_KERNEL < "$PENDING"
+    [ "${P_KERNEL:-}" = "-" ] && P_KERNEL=""
+    # kernel part done: none, already committed, or matrix.json was put back
+    P_KERNEL_SAVED=0
+    { [ -z "${P_KERNEL:-}" ] || [ "$(matrix_tag_head)" = "$P_KERNEL" ] \
+        || [ "$(matrix_tag_now)" != "$P_KERNEL" ]; } && P_KERNEL_SAVED=1
     [ "${P_AWG:-}" = "-" ] && P_AWG=""
     [ "${P_KPM:-}" = "-" ] && P_KPM=""
     PIN_NOW="$(git -C "$SUKI" rev-parse -q --verify "$PINNED_KSU_REF^{commit}" 2>/dev/null)"
     P_KSU_SAVED=0
     [ "$P_KSU" = "$PIN_NOW" ] && [ "$P_SUSFS" = "$(norm_susfs "${PINNED_SUSFS[$BRANCH]:-}")" ] && P_KSU_SAVED=1
-    if [ "$P_KSU_SAVED" = 1 ] && { [ -z "${P_AWG:-}" ] || [ "$P_AWG" = "$PINNED_AWG_REF" ]; } \
+    if [ "$P_KSU_SAVED" = 1 ] && [ "$P_KERNEL_SAVED" = 1 ] && { [ -z "${P_AWG:-}" ] || [ "$P_AWG" = "$PINNED_AWG_REF" ]; } \
        && { [ -z "${P_KPM:-}" ] || [ "$P_KPM" = "$PINNED_KPM_REF" ]; }; then
         rm -f "$PENDING"          # already saved (e.g. by hand)
     elif [ "$ASK" = 1 ] && [ -t 0 ]; then
@@ -405,6 +418,7 @@ if [ -s "$PENDING" ]; then
         echo "  susfs   $(short_susfs "$P_SUSFS")   ($BRANCH)"
         [ -n "${P_AWG:-}" ] && echo "  AmneziaWG ${P_AWG:0:8}"
         [ -n "${P_KPM:-}" ] && echo "  KernelPatch ${P_KPM:0:8} (built from source)"
+        [ -n "${P_KERNEL:-}" ] && echo "  kernel  5.15.$DEF_SUB @ $(short_tag "$P_KERNEL")"
         echo
         echo "  Did you build, flash and test it?"
         echo "    1) Yes, it works  - save it as the new known-good build"
@@ -446,6 +460,21 @@ if [ -s "$PENDING" ]; then
                         echo "        the KernelPatch pin stays ${PINNED_KPM_REF:0:8}; the rest is saved."
                     fi
                 fi
+                # matrix.json changed since the last commit: goes into the same
+                # commit, but only when the build used exactly that kernel
+                MX_FILES=(); MX_NOW=""
+                if [ "$BRANCH" = "gki-android13-5.15" ] &&
+                   ! git -C "$SCRIPT_DIR" diff --quiet HEAD -- "$MATRIX_JSON" 2>/dev/null; then
+                    MX_NOW="$(matrix_tag_now)"
+                    if tested_kernel "$P_KSU" "$(susfs_k "$P_SUSFS")" "$MX_NOW"; then
+                        MX_FILES=("$MATRIX_JSON")
+                        [ "$MX_NOW" != "$(matrix_tag_head)" ] &&
+                            COMMIT_MSG="$COMMIT_MSG + kernel 5.15.$DEF_SUB $(short_tag "$MX_NOW")"
+                    else
+                        warn "matrix.json changed, but no build of this combination with its kernel"
+                        echo "        ($(short_tag "${MX_NOW:-?}")) was found in ~/gki-workspace - matrix.json is not committed."
+                    fi
+                fi
                 if save_pins "$P_KSU" "$P_SUSFS" "$P_CODE" "${P_AWG:-}" "$KP_SAVE" "$KP_SUM"; then
                     rm -f "$PENDING"
                     [ "$BRANCH" = "gki-android13-5.15" ] && {
@@ -454,7 +483,7 @@ if [ -s "$PENDING" ]; then
                     [ -n "${P_AWG:-}" ] && PINNED_AWG_REF="$P_AWG"
                     [ -n "$KP_SAVE" ] && { PINNED_KPM_REF="$KP_SAVE"; PINNED_KPM_SHA="$KP_SUM"; }
                     ok "Saved as the known-good build in config.py."
-                    commit_pins "$COMMIT_MSG" "$CFG_CLEAN" "$([ "$BRANCH" = "gki-android13-5.15" ] && echo "$P_CODE")" "${KP_FILES[@]}"
+                    commit_pins "$COMMIT_MSG" "$CFG_CLEAN" "$([ "$BRANCH" = "gki-android13-5.15" ] && echo "$P_CODE")" "${MX_FILES[@]}" "${KP_FILES[@]}"
                 else
                     bad "Could not update config.py - pins unchanged. Edit them by hand."
                 fi ;;
@@ -474,10 +503,59 @@ if [ -s "$PENDING" ]; then
                     warn "KernelPatch ${P_KPM:0:8} marked as broken (list: $CACHE/broken-kpm)."
                 fi
                 rm -f "$PENDING"
-                echo "        It won't be suggested again." ;;
+                if [ "$P_KERNEL_SAVED" = 0 ]; then
+                    warn "matrix.json still has the new kernel $(short_tag "$P_KERNEL"). To go back to the committed one:"
+                    echo "        git restore $MATRIX_REL"
+                else
+                    echo "        It won't be suggested again."
+                fi ;;
             *)
                 echo "  OK, asking again next time." ;;
         esac
+    fi
+fi
+
+# ---- matrix.json: refresh from Google or keep --------------------------------
+# build-kernel.sh menu option 1 builds the kernel commit matrix.json holds
+# for its SUB_LEVEL; update_matrix.py moves it to Google's newest commit.
+# Asked after the follow-up question above, so answer 1 there still sees the
+# matrix the tested build used.
+MATRIX_STATE=""
+if [ "$BRANCH" = "gki-android13-5.15" ]; then
+    if [ -z "$MATRIX_UPDATE" ]; then
+        if [ "$ASK" = 1 ] && [ -t 0 ] && [ -z "${GITHUB_ACTIONS:-}" ]; then
+            echo
+            echo "${B}matrix.json${N} (kernel commit for build-kernel.sh menu option 1)"
+            echo "    1) Update matrix first   - take Google's newest commit (~2-3 min)"
+            echo "    2) Continue              - use the matrix as it is"
+            read -rp "  Choice [1/2, Enter = 2]: " ans
+            [ "$ans" = 1 ] && MATRIX_UPDATE=1 || MATRIX_UPDATE=0
+        else
+            MATRIX_UPDATE=0
+        fi
+    fi
+    if [ "$MATRIX_UPDATE" = 1 ]; then
+        MATRIX_LOG="${TMPDIR:-/tmp}/check-release-update-matrix.log"
+        echo "Refreshing matrix.json from Google (update_matrix.py)..."
+        if (cd "$SCRIPT_DIR/.github/workflows/config" && python3 update_matrix.py) > "$MATRIX_LOG" 2>&1; then
+            if grep -q "matrix.json updated" "$MATRIX_LOG"; then
+                ok "matrix.json refreshed:"
+                grep -E '^\s+[~+] ' "$MATRIX_LOG" | sed 's/^ */        /'
+                MATRIX_STATE="refreshed now"
+            else
+                ok "matrix.json already has Google's newest commits."
+                MATRIX_STATE="checked now, up to date"
+            fi
+            if grep -q "untagged LTS scan failed" "$MATRIX_LOG"; then
+                warn "Google's -lts branch could not be read - the kernel commit may not be the newest (log: $MATRIX_LOG)"
+                MATRIX_STATE="branch scan FAILED - may not be the newest"
+            fi
+        else
+            warn "update_matrix.py failed (log: $MATRIX_LOG) - using matrix.json as it is."
+            MATRIX_STATE="refresh FAILED - may not be the newest"
+        fi
+    else
+        MATRIX_STATE="not refreshed this run"
     fi
 fi
 
@@ -1444,6 +1522,7 @@ kpm_bridge_report
 # ---- verdict + command -------------------------------------------------------
 hdr "What to do"
 
+KERNEL_NEW=0   # matrix.json default row differs from the committed one
 case "$BRANCH" in
     gki-android13-5.15) EXTRA=""; MENU="menu option 1 (or pick a newer 5.15 sub_level)" ;;
     *)                  EXTRA="--no-ath9k "; MENU="menu option 2 (Custom), values from matrix.json" ;;
@@ -1451,18 +1530,8 @@ esac
 # Kernel commit menu option 1 builds: the matrix.json row of build-kernel.sh's
 # SUB_LEVEL (update_matrix.py keeps it on the newest commit for that sub_level).
 if [ "$BRANCH" = "gki-android13-5.15" ]; then
-    DEF_SUB="$(sed -n 's/^SUB_LEVEL="\([0-9]*\)".*/\1/p' "$SCRIPT_DIR/build-kernel.sh" 2>/dev/null | head -n 1)"
-    DEF_TAG="$(python3 - "$SCRIPT_DIR/.github/workflows/config/matrix.json" "$DEF_SUB" <<'PY' 2>/dev/null
-import json, sys
-try:
-    rows = json.load(open(sys.argv[1])).get("android13-5.15", [])
-except Exception:
-    sys.exit(0)
-rows = [r for r in rows if str(r.get("sub_level")) == sys.argv[2] and r.get("enabled")]
-if len(rows) == 1:
-    print(rows[0].get("kernel_tag", ""))
-PY
-)"
+    DEF_TAG="$(matrix_tag_now)"
+    [ -n "$DEF_TAG" ] && [ "$DEF_TAG" != "$(matrix_tag_head)" ] && KERNEL_NEW=1
     [ -n "$DEF_TAG" ] && \
         # A raw commit SHA is shortened to 12 characters, a tag name is shown whole.
         if [[ "$DEF_TAG" =~ ^[0-9a-f]{40}$ ]]; then DEF_TAG_SHOW="${DEF_TAG:0:12}"; else DEF_TAG_SHOW="$DEF_TAG"; fi
@@ -1506,7 +1575,7 @@ if [ "$VERDICT" = "STOP" ]; then
     exit 1
 fi
 
-if [ "$KSU_NEW" = 0 ] && [ "$SUSFS_NEW" = 0 ] && [ "$AWG_NEW" = 0 ] && [ "$KPM_NEW" = 0 ]; then
+if [ "$KSU_NEW" = 0 ] && [ "$SUSFS_NEW" = 0 ] && [ "$AWG_NEW" = 0 ] && [ "$KPM_NEW" = 0 ] && [ "$KERNEL_NEW" = 0 ]; then
     ok "Nothing new since the last build (${PIN_SHA:0:8} / $(short_susfs "$SUSFS_USE")). You're up to date."
     echo
     echo "  Rebuild command, if you need it (new kernel sub_level etc.):"
@@ -1525,6 +1594,8 @@ else
         echo "        (only AmneziaWG is new: ${AWG_USE:0:8}, $AWG_VER)"
     [ "$KPM_NEW" = 1 ] && [ "$KSU_NEW" = 0 ] && [ "$SUSFS_NEW" = 0 ] && [ "$AWG_NEW" = 0 ] && \
         echo "        (only KernelPatch is new: ${KPM_USE:0:8})"
+    [ "$KERNEL_NEW" = 1 ] && [ "$KSU_NEW$SUSFS_NEW$AWG_NEW$KPM_NEW" = 0000 ] && \
+        echo "        (only the kernel is new: 5.15.$DEF_SUB @ $(short_tag "$DEF_TAG"))"
 fi
 # AmneziaWG is on by default in build-kernel.sh; the flag only moves the commit.
 AWG_ARG=""
@@ -1542,10 +1613,10 @@ echo "    --ksu-version-code $CAND_CODE${KPM_ARG}${AWG_ARG}${KPMC_ARG}${N}"
 echo
 echo "  $MENU"
 
-if [ "$KSU_NEW" = 1 ] || [ "$SUSFS_NEW" = 1 ] || [ "$AWG_NEW" = 1 ] || [ "$KPM_NEW" = 1 ]; then
-    # 5th/6th field: AmneziaWG / KernelPatch sha, "-" = none (older files have 5 fields)
+if [ "$KSU_NEW" = 1 ] || [ "$SUSFS_NEW" = 1 ] || [ "$AWG_NEW" = 1 ] || [ "$KPM_NEW" = 1 ] || [ "$KERNEL_NEW" = 1 ]; then
+    # 5th/6th/7th field: AmneziaWG / KernelPatch sha, new kernel_tag, "-" = none
     [ "$CAND_CODE" != "<manager version>" ] && \
-        echo "$CAND_SHA $SUSFS_USE $CAND_CODE $(date +%F) ${AWG_USE:--} $([ "$KPM_NEW" = 1 ] && echo "$KPM_USE" || echo -)" > "$PENDING"
+        echo "$CAND_SHA $SUSFS_USE $CAND_CODE $(date +%F) ${AWG_USE:--} $([ "$KPM_NEW" = 1 ] && echo "$KPM_USE" || echo -) $([ "$KERNEL_NEW" = 1 ] && echo "$DEF_TAG" || echo -)" > "$PENDING"
     echo
     echo "  Before flashing:"
     echo "   1. Manager: install the SukiSU Manager for commit ${CAND_SHA:0:8} and"
@@ -1571,7 +1642,7 @@ if [ "$KSU_NEW" = 1 ] || [ "$SUSFS_NEW" = 1 ] || [ "$AWG_NEW" = 1 ] || [ "$KPM_N
     echo "   3. After it boots: manager shows ${CAND_CODE}-${MAIN_UAPI} for both, check-features.sh is clean."
     echo "   4. Run ${B}./check-release.sh${N} again - it will ask if this build works."
     echo "      Answer 1 and it saves these values into config.py, commits"
-    echo "      config.py and pushes main by itself. Then release as v${CAND_CODE}."
+    echo "      config.py (and matrix.json if it was updated) and pushes main by itself. Then release as v${CAND_CODE}."
     if [ "$KPM_NEW" = 1 ]; then
         echo "      With the new KernelPatch it also moves the kpimg this build made"
         echo "      (kpimg-${KPM_USE:0:7} next to PATCH_STATUS.json) into kpm/ and commits it too."
