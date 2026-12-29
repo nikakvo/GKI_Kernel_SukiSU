@@ -18,7 +18,9 @@
 #      it to tiann/KernelSU), it tries the older versions of THAT ONE FILE and
 #      suggests a split pin "<HEAD>+<older>" - kernel-side fixes from HEAD,
 #      KernelSU wiring from the newest version that still fits - but only when
-#      the commits being skipped touched nothing except that patch file.
+#      the commits being skipped touched nothing except that patch file, or
+#      left its result alone (ksu_patch_same_result: the patch only follows
+#      code tiann/KernelSU changed and susfs deletes anyway).
 #      It only does this when that patch actually changed since the last
 #      good build - if it didn't, the drift is on the SukiSU side and older
 #      patches can't help,
@@ -1420,14 +1422,62 @@ fi
 # fitting SukiSU, while later commits fix the kernel side only. Walk back
 # through the versions of that one file and take the newest that fits - but
 # stop at any commit that changed the KernelSU patch AND something else: that
-# is a paired API change and must not be split.
+# is a paired API change and must not be split. Except when both versions of
+# the KernelSU patch give the same code (e.g. dda7ee7 "kernel & KernelSU: Sync
+# with upstream"): then the kernel side cannot depend on the newer one.
+
+# Do two versions of the KernelSU patch give the same code? True when every
+# file has the same hunks (line numbers aside) or ends up as the same blob
+# ("index <before>..<after>": <after> is equal, only <before> moved).
+ksu_patch_same_result() {   # $1=older susfs ref  $2=newer one -> prints the files that differ only in <before>
+    python3 - "$SUSFS" "$KSU_PATCH_REL" "$1" "$2" <<'PY'
+import re, subprocess, sys
+repo, path, old, new = sys.argv[1:]
+
+def sections(ref):
+    text = subprocess.run(["git", "-C", repo, "show", f"{ref}:{path}"], check=True, capture_output=True).stdout.decode("utf-8", "surrogateescape")
+    out = {}
+    for sec in re.split(r"(?m)^(?=diff --git )", text)[1:]:
+        head, at, body = sec.partition("\n@@ ")
+        after = re.search(r"(?m)^index [0-9a-f]+\.\.([0-9a-f]{8,})", head)
+        head = re.sub(r"(?m)^index .*$", "index", head)
+        body = re.sub(r"(?m)^@@ -[0-9,]+ \+[0-9,]+ @@.*$", "@@", at.lstrip("\n") + body)
+        name = sec.split("\n", 1)[0]
+        if name in out:
+            sys.exit(1)
+        out[name] = (head, body, after and after.group(1))
+    return out
+
+try:
+    a, b = sections(old), sections(new)
+except (subprocess.CalledProcessError, OSError):
+    sys.exit(1)
+if not a or a.keys() != b.keys():
+    sys.exit(1)
+for name in a:
+    (ha, ba, ra), (hb, bb, rb) = a[name], b[name]
+    if ha != hb:
+        sys.exit(1)
+    if ba != bb:
+        if not ra or ra != rb:
+            sys.exit(1)
+        print(name.rsplit(" b/", 1)[-1])
+PY
+}
+
 if [ "$VERDICT" = "STOP" ] && [ "$TRY_FALLBACK" = 1 ]; then
     mapfile -t KSU_CHANGES < <(git -C "$SUSFS" log --format=%H "$SUSFS_HEAD" -- "$KSU_PATCH_REL" 2>/dev/null | head -n 6)
     skipped=()
     for ((i = 0; i + 1 < ${#KSU_CHANGES[@]}; i++)); do
         c="${KSU_CHANGES[$i]}"
         other="$(git -C "$SUSFS" show --name-only --format= "$c" | grep -vxF "$KSU_PATCH_REL" | grep -c . || true)"
-        if [ "$other" != "0" ]; then
+        if [ "$other" != "0" ] && same="$(ksu_patch_same_result "$c^" "$c")"; then
+            echo
+            info "susfs $(git -C "$SUSFS" log -1 --format='%h "%s"' "$c")"
+            echo "        changes the kernel side too, but its KernelSU patch gives the same code as the"
+            echo "        one before it - safe to split. It only follows KernelSU code that susfs deletes:"
+            printf '%s\n' "${same:-(line numbers only)}" | sed 's/^/          /'
+        elif [ "$other" != "0" ]; then
             echo
             tried "susfs $(git -C "$SUSFS" log -1 --format='%h "%s"' "$c")"
             echo "        changes the KernelSU patch AND the kernel side together - not safe to split."
@@ -1443,7 +1493,7 @@ if [ "$VERDICT" = "STOP" ] && [ "$TRY_FALLBACK" = 1 ]; then
             echo
             echo "  Split pin: kernel side from susfs ${B}${SUSFS_HEAD:0:8}${N} (HEAD),"
             echo "             KernelSU patch from susfs ${B}${cand:0:8}${N}."
-            echo "  Leaving out these KernelSU-patch-only change(s), which don't fit SukiSU:"
+            echo "  Leaving out the KernelSU patch of these commit(s), which doesn't fit SukiSU:"
             for x in "${skipped[@]}"; do
                 git -C "$SUSFS" log -1 --format='      %h %s' "$x"
             done
