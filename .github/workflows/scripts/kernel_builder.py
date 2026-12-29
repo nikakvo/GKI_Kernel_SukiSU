@@ -3530,6 +3530,18 @@ CONFIG_CIFS_XATTR=y
             patch_file = extracted
             src_note = f"KernelSU patch from susfs {ref[:12]}"
             logger.info(f"Using the split-pin KernelSU patch: {extracted.name}")
+        older = self._use_older_susfs_sections(
+            self.susfs_dir, self.susfs_ksu_patch_ref or "HEAD", patch_file, ksu_dir,
+            self.work_dir / "10_enable_susfs_for_ksu.older-sections.patch",
+        )
+        if older:
+            patch_file = self.work_dir / "10_enable_susfs_for_ksu.older-sections.patch"
+            names = ", ".join(f"{name} from {sha[:8]}" for name, sha in older)
+            src_note = "; ".join(x for x in (src_note, f"older patch sections with the same result: {names}") if x)
+            logger.info(
+                f"SUSFS<->KernelSU patch: {names} - the newer version only follows "
+                f"KernelSU code SukiSU does not have yet, both end as the same file."
+            )
         self._chdir(ksu_dir)
         result = self._run_cmd(f"patch -p1 --fuzz=3 < {patch_file}", check=False)
         self._chdir(self.work_dir)
@@ -3587,6 +3599,104 @@ CONFIG_CIFS_XATTR=y
                 "the SUSFS patch removes, so building it would fail to link. Stopping."
             )
         self._mark("susfs_kernelsu_integration", "applied", src_note)
+
+    @classmethod
+    def _use_older_susfs_sections(cls, susfs_dir, ref, patch_file, ksu_dir, out_file, max_commits=12) -> list:
+        # A susfs "Sync with upstream" often re-bases 10_enable_susfs_for_ksu.patch
+        # onto KernelSU code SukiSU does not have yet: a file's section then
+        # deletes lines SukiSU never got and is rejected, although the file it
+        # produces did not change ("index <before>..<after>": only <before>
+        # moved). For such a file the section of an older susfs commit gives the
+        # same code and still fits. Only that section is swapped, so every real
+        # change in the other files of the new patch is kept (a split pin would
+        # drop them all).
+        #
+        # A section is swapped only when it is rejected here, the older one has
+        # the same <after> blob and fewer rejected hunks, and SukiSU has none of
+        # the extra lines the newer one deletes (they would be left behind).
+        # Returns [(file, susfs sha)]; out_file is written only when not empty.
+        rel = "kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+        ksu_dir = Path(ksu_dir)
+
+        def split(data):
+            return re.split(rb"(?m)^(?=diff --git )", data)
+
+        def name_of(section):
+            m = re.match(rb"diff --git a/(\S+) b/(\S+)\n", section)
+            return m.group(2).decode() if m and m.group(1) == m.group(2) else None
+
+        def after_of(section):
+            m = re.search(rb"(?m)^index [0-9a-f]+\.\.([0-9a-f]{8,})", section.partition(b"\n@@ ")[0])
+            return m.group(1) if m and m.group(1).strip(b"0") else None
+
+        def rejected(section):
+            res = subprocess.run(
+                ["patch", "-p1", "--fuzz=3", "--dry-run", "--force", "-d", str(ksu_dir)],
+                input=section, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            if res.returncode == 0:
+                return 0
+            counts = re.findall(rb"(?m)^(\d+) out of \d+ hunks? (?:FAILED|ignored)", res.stdout)
+            return sum(int(n) for n in counts) if res.returncode == 1 and counts else None
+
+        def lines(section, tags):
+            body = section.partition(b"\n@@ ")[2].split(b"\n")[1:]
+            return [l[1:].strip() for l in body if l[:1] in tags]
+
+        def leaves_code_behind(name, new, old):
+            # Lines too short to tell apart ("}", "goto out;") are not compared.
+            extra = set(lines(new, (b"-",))) - set(lines(old, (b"-", b" ", b"+")))
+            extra -= set(lines(new, (b"+", b" ")))
+            text = (ksu_dir / name).read_text(errors="surrogateescape")
+            if name == "kernel/feature/selinux_hide.c":
+                # Bodies of the functions the patch deletes as a whole:
+                # _recover_susfs_selinux_hide_c removes them whatever is inside.
+                text = cls._strip_selinux_hide_bodies(text)
+            have = {l.strip() for l in text.encode(errors="surrogateescape").split(b"\n")}
+            return any(len(l) >= 12 and l in have for l in extra)
+
+        sections = split(Path(patch_file).read_bytes())
+        todo = {}
+        for i, section in enumerate(sections):
+            name = name_of(section)
+            if name and after_of(section) and (ksu_dir / name).is_file():
+                n = rejected(section)
+                if n:
+                    todo[i] = (name, n)
+        if not todo:
+            return []
+
+        log = subprocess.run(
+            ["git", "-C", str(susfs_dir), "log", "--format=%H", f"-n{max_commits}", ref, "--", rel],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        swapped = []
+        for sha in log.stdout.decode().split():
+            if not todo:
+                break
+            show = subprocess.run(
+                ["git", "-C", str(susfs_dir), "show", f"{sha}:{rel}"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+            if show.returncode != 0:
+                break
+            older = {name_of(s): s for s in split(show.stdout)}
+            for i, (name, n_new) in list(todo.items()):
+                old = older.get(name)
+                if old is None or after_of(old) != after_of(sections[i]):
+                    del todo[i]  # the result really changed here: older ones differ too
+                    continue
+                if old == sections[i]:
+                    continue
+                n_old = rejected(old)
+                if n_old is None or n_old >= n_new or leaves_code_behind(name, sections[i], old):
+                    continue
+                sections[i] = old if old.endswith(b"\n") else old + b"\n"
+                swapped.append((name, sha))
+                del todo[i]
+        if swapped:
+            Path(out_file).write_bytes(b"".join(sections))
+        return swapped
 
     def _recover_susfs_init_c(self, ksu_dir) -> bool:
         # Known, narrow drift point: 10_enable_susfs_for_ksu.patch was

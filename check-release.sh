@@ -14,8 +14,10 @@
 #      also calls the selinux_hide.c / ksud_integration.c / dispatch.c
 #      recoveries) plus the post-patch fixups on it - so the
 #      verdict comes from the same code the build will run, not from counting
-#      hunks. If HEAD's KernelSU patch no longer fits SukiSU (upstream synced
-#      it to tiann/KernelSU), it tries the older versions of THAT ONE FILE and
+#      hunks. A file whose section is rejected but ends as the same file in an
+#      older susfs commit gets that older section, in the build too
+#      (_use_older_susfs_sections). If HEAD's KernelSU patch still doesn't fit
+#      SukiSU, it tries the older versions of the whole patch and
 #      suggests a split pin "<HEAD>+<older>" - kernel-side fixes from HEAD,
 #      KernelSU wiring from the newest version that still fits - but only when
 #      the commits being skipped touched nothing except that patch file, or
@@ -1057,7 +1059,7 @@ trap cleanup EXIT
 
 # patch_test <susfs ref to take the KernelSU patch from>  -> sets VERDICT, DETAIL
 patch_test() {
-    local ref="$1" out rc failed_files n_failed reversed_files rec left rej
+    local ref="$1" out rc failed_files n_failed reversed_files rec left rej older
     VERDICT="STOP"; DETAIL=""; LAST_FAILED=""
     drop_worktree
     if ! git -C "$SUSFS" show "$ref:$KSU_PATCH_REL" > "$PATCHFILE" 2>/dev/null; then
@@ -1066,6 +1068,22 @@ patch_test() {
     WORKTREE="$(mktemp -d)"; rm -rf "$WORKTREE"
     if ! git -C "$SUKI" worktree add -q --detach "$WORKTREE" "$CAND_SHA" >/dev/null 2>&1; then
         DETAIL="cannot check out SukiSU ${CAND_SHA:0:8}"; return
+    fi
+    # Same as the build: a rejected section that ends as the same file in an
+    # older susfs commit is taken from there (rewrites $PATCHFILE).
+    older="$(cd "$BUILDER_DIR" && python3 - "$SUSFS" "$ref" "$PATCHFILE" "$WORKTREE" 2>/dev/null <<'PY'
+import sys
+sys.path.insert(0, '.')
+import kernel_builder as kb
+susfs, ref, patch, tree = sys.argv[1:]
+for name, sha in kb.KernelBuilder._use_older_susfs_sections(susfs, ref, patch, tree, patch):
+    print(f"OLDER={name} (from susfs {sha[:8]})")
+PY
+)"
+    older="$(printf '%s\n' "$older" | sed -n 's/^OLDER=//p')"
+    if [ -n "$older" ]; then
+        info "older patch section used, it gives the same file and fits SukiSU:"
+        printf '%s\n' "$older" | sed 's/^/          /'
     fi
     out="$(cd "$WORKTREE" && patch -p1 --fuzz=3 < "$PATCHFILE" 2>&1)"; rc=$?
     printf '%s\n' "$out" > "$PATCHOUT"
@@ -1496,6 +1514,10 @@ if [ "$VERDICT" = "STOP" ] && [ "$TRY_FALLBACK" = 1 ]; then
             echo "  Leaving out the KernelSU patch of these commit(s), which doesn't fit SukiSU:"
             for x in "${skipped[@]}"; do
                 git -C "$SUSFS" log -1 --format='      %h %s' "$x"
+            done
+            for x in "${skipped[@]}"; do
+                ksu_patch_same_result "$x^" "$x" >/dev/null || \
+                    warn "$(git -C "$SUSFS" log -1 --format=%h "$x") changes the code of the KernelSU patch - this build will NOT have that change."
             done
             break
         fi
