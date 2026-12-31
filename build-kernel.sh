@@ -646,4 +646,9 @@ if [ -d "$OUT_DIR" ]; then
     done
     true
 fi
+# Kernel files + both managers into one dated folder. Never changes the
+# result of the build: the kernel is already done here.
+if [ "$BUILD_RC" -eq 0 ] && [ -d "$OUT_DIR" ]; then
+    bash "$SCRIPT_DIR/collect-release.sh" "$OUT_DIR" || true
+fi
 exit $BUILD_RC

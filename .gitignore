@@ -15,3 +15,6 @@ gki-workspace/
 /ath9k-htc-vermeer/
 /make-ath9k-module.sh
 .ack-cache/
+/uncle-moe-manager/work/
+/uncle-moe-manager/out/
+/uncle-moe-manager/build.log

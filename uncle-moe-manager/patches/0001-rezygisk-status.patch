@@ -1,0 +1,16 @@
+diff --git a/userspace/ksud/src/builtin_zygisk.rs b/userspace/ksud/src/builtin_zygisk.rs
+index 63e30f0d..b88f3a45 100644
+--- a/userspace/ksud/src/builtin_zygisk.rs
++++ b/userspace/ksud/src/builtin_zygisk.rs
+@@ -1030,7 +1030,10 @@ pub fn is_provider_running(module_id: &str) -> bool {
+     let result = match id_lower.as_str() {
+         "rezygisk" => is_process_running_matching(|name| {
+             name.starts_with("rezygisk") || name.contains("rezygisk")
+-        }),
++        })
++            // ReZygisk names its processes "zygiskd64" and "zygisk-ptrace64", which other
++            // providers use too, so look for a process started from its own directory.
++            || provider_dir_running(&Path::new(MODULE_DIR).join("rezygisk")),
+         "zygisksu" => is_process_running_matching(|name| {
+             name.starts_with("zygiskd")
+                 || name.starts_with("zygisk-ptrace")

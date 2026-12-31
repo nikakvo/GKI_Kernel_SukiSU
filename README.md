@@ -85,7 +85,7 @@ Add `-s` for a short list without the measured values, or `--no-color` for text 
 <a id="uncle-moe"></a>
 ### Uncle Moe Manager (optional)
 
-The kernel accepts two manager signatures: the official SukiSU-Nova one and the one of Uncle Moe (`com.uncle.moe`), my own build of the same manager with a different name and icon, SukiSU's optional AI assistant and a fix for the "Reboot required" text next to ReZygisk. Install one of the two, no extra setup is needed.
+The kernel accepts two manager signatures: the official SukiSU-Nova one and the one of Uncle Moe (`com.uncle.moe`, source in [`uncle-moe-manager/`](uncle-moe-manager/)), my own build of the same manager with a different name and icon, SukiSU's optional AI assistant and a fix for the "Reboot required" text next to ReZygisk. Install one of the two, no extra setup is needed.
 
 - With both installed, the kernel picks the official one.
 - Uncle Moe gets no updates from SukiSU-Nova. Use the build attached to the same release as your kernel.
@@ -230,6 +230,8 @@ cd GKI_Kernel_SukiSU
 ```
 
 Every build starts from a clean tree: if `~/gki-workspace/<android>-<kernel>-<sub_level>` still holds a previous (or interrupted) build, it is deleted first, and that build's zips, boot images and `ath9k-modules/` are moved to `~/gki-workspace/previous-<android>-<kernel>-<sub_level>/` (only the last one is kept). `GKI_WORKSPACE=<folder>` in front of `./build-kernel.sh` builds in another folder than `~/gki-workspace`. `cleanup-workspace.sh` is still there to free the disk space by hand. After a successful build, the same folder also holds everything a release needs: the boot image, the AnyKernel3 zip, the flashable `ath9k_htc_vermeer-<kernel version>.zip` (packed by `ath9k-module/make-ath9k-module.sh`), `check-features.sh`, a copy of the build log, `PATCH_STATUS.json` and `BUILD_REPORT.txt`. `PATCH_STATUS.json` has a `sources` block (before `patches`): the exact commit of every source the build used (kernel + tag, SukiSU-Nova + version code, susfs + branch, AmneziaWG, KernelPatch, SukiSU_patch, AnyKernel3, kernel_patches, Baseband-guard), read from the checkouts themselves.
+
+After a successful build `collect-release.sh` copies the kernel files, the official Manager and the [Uncle Moe Manager](uncle-moe-manager/README.md), both with the kernel's version code, into a new folder `<sub_level>-<version code>_<date>_<time>`. The target is `GKI_RELEASE_DIR=<folder>`, or `/mnt/d/SukiSU/Kernel` when that exists; otherwise, or with `GKI_RELEASE_DIR=off`, nothing is copied. It ends with `RELEASE_FILES_READY`, or with `RELEASE_FILES_INCOMPLETE` when a manager is missing (the kernel files are there anyway).
 
 With no flags it builds **exactly the SukiSU-Nova / SUSFS combination of the latest release**. The pins live at the top of `.github/workflows/scripts/config.py`.
 

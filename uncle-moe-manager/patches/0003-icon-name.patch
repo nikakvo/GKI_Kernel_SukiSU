@@ -1,0 +1,52 @@
+diff --git a/manager/app/src/main/res/values-pt-rBR/strings.xml b/manager/app/src/main/res/values-pt-rBR/strings.xml
+index ad9d262f..e0a8fe8c 100644
+--- a/manager/app/src/main/res/values-pt-rBR/strings.xml
++++ b/manager/app/src/main/res/values-pt-rBR/strings.xml
+@@ -1300,7 +1300,7 @@
+     <string name="theme_store_source_unnamed">Fonte sem nome</string>
+     <string name="theme_store_source_invalid">Endereço inválido</string>
+     <string name="app_icon_builtin_section">Ícones integrados</string>
+-    <string name="app_icon_builtin_default">SukiSU</string>
++    <string name="app_icon_builtin_default">Uncle Moe</string>
+     <string name="app_icon_builtin_kernelsu">KernelSU</string>
+     <string name="app_icon_builtin_logo">Logo do SukiSU</string>
+     <string name="app_icon_import_title">Importar pacote de ícones</string>
+diff --git a/manager/app/src/main/res/values-zh-rCN/strings.xml b/manager/app/src/main/res/values-zh-rCN/strings.xml
+index 8669df14..a0435107 100644
+--- a/manager/app/src/main/res/values-zh-rCN/strings.xml
++++ b/manager/app/src/main/res/values-zh-rCN/strings.xml
+@@ -1405,7 +1405,7 @@
+     <string name="theme_store_source_unnamed">未命名镜像源</string>
+     <string name="theme_store_source_invalid">地址无效</string>
+     <string name="app_icon_builtin_section">内置图标</string>
+-    <string name="app_icon_builtin_default">SukiSU</string>
++    <string name="app_icon_builtin_default">Uncle Moe</string>
+     <string name="app_icon_builtin_kernelsu">KernelSU</string>
+     <string name="app_icon_builtin_logo">SukiSU 标志</string>
+     <string name="app_icon_import_title">导入图标包</string>
+diff --git a/manager/app/src/main/res/values-zh-rTW/strings.xml b/manager/app/src/main/res/values-zh-rTW/strings.xml
+index d947e7b8..ac9e29c6 100644
+--- a/manager/app/src/main/res/values-zh-rTW/strings.xml
++++ b/manager/app/src/main/res/values-zh-rTW/strings.xml
+@@ -649,7 +649,7 @@
+     <string name="custom_text_group_page_main">主要分頁抬頭</string>
+     <string name="custom_text_group_page_feature">功能與設定頁面抬頭</string>
+     <string name="app_icon_builtin_section">內建圖示</string>
+-    <string name="app_icon_builtin_default">SukiSU</string>
++    <string name="app_icon_builtin_default">Uncle Moe</string>
+     <string name="app_icon_builtin_kernelsu">KernelSU</string>
+     <string name="app_icon_builtin_logo">SukiSU 標誌</string>
+     <string name="app_icon_import_title">匯入圖示包</string>
+diff --git a/manager/app/src/main/res/values/strings.xml b/manager/app/src/main/res/values/strings.xml
+index f1c05aa9..903d902d 100644
+--- a/manager/app/src/main/res/values/strings.xml
++++ b/manager/app/src/main/res/values/strings.xml
+@@ -1409,7 +1409,7 @@
+     <string name="theme_store_source_unnamed">Unnamed source</string>
+     <string name="theme_store_source_invalid">Invalid address</string>
+     <string name="app_icon_builtin_section">Built-in icons</string>
+-    <string name="app_icon_builtin_default">SukiSU</string>
++    <string name="app_icon_builtin_default">Uncle Moe</string>
+     <string name="app_icon_builtin_kernelsu">KernelSU</string>
+     <string name="app_icon_builtin_logo">SukiSU Logo</string>
+     <string name="app_icon_import_title">Import icon pack</string>
