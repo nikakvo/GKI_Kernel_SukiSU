@@ -79,8 +79,17 @@ Add `-s` for a short list without the measured values, or `--no-color` for text 
      fastboot flash boot_ab <boot.img> # install on both slots
      ```
    - **AnyKernel3 zip** from a custom recovery or a kernel flasher app such as [HorizonKernelFlasher](https://github.com/libxzr/HorizonKernelFlasher/releases).
-3. Install the **SukiSU-Nova Manager named in the release notes**. Kernel and Manager must report the same version number, otherwise the Manager shows a mismatch - don't use any other Manager build with this kernel.
+3. Install the **SukiSU-Nova Manager named in the release notes**, or the optional [Uncle Moe Manager](#uncle-moe). Kernel and Manager must report the same version number, otherwise the Manager shows a mismatch - don't use any other Manager build with this kernel.
 4. Open the manager: it should show **Working** and **Built-in**.
+
+<a id="uncle-moe"></a>
+### Uncle Moe Manager (optional)
+
+The kernel accepts two manager signatures: the official SukiSU-Nova one and the one of Uncle Moe (`com.uncle.moe`), my own build of the same manager with a different name and icon, SukiSU's optional AI assistant and a fix for the "Reboot required" text next to ReZygisk. Install one of the two, no extra setup is needed.
+
+- With both installed, the kernel picks the official one.
+- Uncle Moe gets no updates from SukiSU-Nova. Use the build attached to the same release as your kernel.
+- Every kernel built from this repo trusts my signing key as well. To build one that accepts only the official manager, set `SECOND_MANAGER_KEY = None` in `.github/workflows/scripts/config.py`.
 
 <a id="susfs-userspace"></a>
 ### SUSFS userspace module
@@ -146,7 +155,7 @@ The features are the same in all modes. Release builds are Full LTO; GitHub Acti
 <a id="faq-manager"></a>
 ### 5. The manager shows a version mismatch
 
-Use the **SukiSU-Nova Manager linked in the release notes**. Any other Manager build can report a different version number than the kernel.
+Use the **SukiSU-Nova Manager linked in the release notes** or the Uncle Moe build attached to the same release. Any other Manager build can report a different version number than the kernel.
 
 <a id="faq-features"></a>
 ### 6. How do I know a feature is working?
@@ -220,7 +229,7 @@ cd GKI_Kernel_SukiSU
 ./cleanup-workspace.sh       # free disk space between builds
 ```
 
-Every build starts from a clean tree: if `~/gki-workspace/<android>-<kernel>-<sub_level>` still holds a previous (or interrupted) build, it is deleted first, and that build's zips, boot images and `ath9k-modules/` are moved to `~/gki-workspace/previous-<android>-<kernel>-<sub_level>/` (only the last one is kept). `cleanup-workspace.sh` is still there to free the disk space by hand. After a successful build, the same folder also holds everything a release needs: the boot image, the AnyKernel3 zip, the flashable `ath9k_htc_vermeer-<kernel version>.zip` (packed by `ath9k-module/make-ath9k-module.sh`), `check-features.sh`, a copy of the build log, `PATCH_STATUS.json` and `BUILD_REPORT.txt`. `PATCH_STATUS.json` has a `sources` block (before `patches`): the exact commit of every source the build used (kernel + tag, SukiSU-Nova + version code, susfs + branch, AmneziaWG, KernelPatch, SukiSU_patch, AnyKernel3, kernel_patches, Baseband-guard), read from the checkouts themselves.
+Every build starts from a clean tree: if `~/gki-workspace/<android>-<kernel>-<sub_level>` still holds a previous (or interrupted) build, it is deleted first, and that build's zips, boot images and `ath9k-modules/` are moved to `~/gki-workspace/previous-<android>-<kernel>-<sub_level>/` (only the last one is kept). `GKI_WORKSPACE=<folder>` in front of `./build-kernel.sh` builds in another folder than `~/gki-workspace`. `cleanup-workspace.sh` is still there to free the disk space by hand. After a successful build, the same folder also holds everything a release needs: the boot image, the AnyKernel3 zip, the flashable `ath9k_htc_vermeer-<kernel version>.zip` (packed by `ath9k-module/make-ath9k-module.sh`), `check-features.sh`, a copy of the build log, `PATCH_STATUS.json` and `BUILD_REPORT.txt`. `PATCH_STATUS.json` has a `sources` block (before `patches`): the exact commit of every source the build used (kernel + tag, SukiSU-Nova + version code, susfs + branch, AmneziaWG, KernelPatch, SukiSU_patch, AnyKernel3, kernel_patches, Baseband-guard), read from the checkouts themselves.
 
 With no flags it builds **exactly the SukiSU-Nova / SUSFS combination of the latest release**. The pins live at the top of `.github/workflows/scripts/config.py`.
 
