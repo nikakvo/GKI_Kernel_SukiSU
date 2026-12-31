@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from config import (BuildConfig, KSU_REPO_CONFIG, SUSFS_REPO_CONFIG, SUKISU_PATCH_REPO_CONFIG,
                    SUKISU_FORGEJO, forgejo_raw_url, mirror_url, mirror_path,
                    DEFAULT_KSU_REF, SUSFS_UPSTREAM_URL, SUSFS_BRANCH_REPOS,
-                   DEFAULT_KPM_REF, DEFAULT_KPM_KPIMG_SHA256,
+                   DEFAULT_KPM_REF, DEFAULT_KPM_KPIMG_SHA256, SECOND_MANAGER_KEY,
                    ANYKERNEL_CONFIG, KERNEL_PATCHES_CONFIG, BBG_CONFIG, TOOLCHAIN_CONFIG,
                    LEGACY_FIXES, OP8E_PATCH_URL)
 
@@ -1752,6 +1752,39 @@ CONFIG_CIFS_XATTR=y
         )
         self._mark("ksu_version_code", "applied",
                    f"{wanted} (LOCAL_COUNT={local_count})")
+
+    def _add_second_manager_key(self):
+        """Lets SukiSU accept managers signed with a second key as well.
+
+        is_manager_apk() is the one signature test behind both ways a manager
+        is found: the com.sukisu.nova package (throne_tracker.c) and, only
+        while that package is not installed, any APK with an accepted key
+        (dynamic_sig_fallback.c). The official key stays first and unchanged.
+        A different shape of the function stops the build: a kernel that
+        silently lacks the key would leave the second manager without root."""
+        key = SECOND_MANAGER_KEY
+        if not key:
+            self._mark("second_manager_key", "skipped", "not configured")
+            return
+        size, digest = key["size"], key["sha256"]
+        if not (isinstance(size, int) and size > 0 and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            self._mark("second_manager_key", "failed", "bad SECOND_MANAGER_KEY")
+            raise RuntimeError("SECOND_MANAGER_KEY in config.py is not a valid size + sha256")
+        target = self.work_dir / "KernelSU/kernel/manager/apk_sign.c"
+        old = ("bool is_manager_apk(char *path)\n{\n"
+               "    return check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH);\n}\n")
+        new = ("bool is_manager_apk(char *path)\n{\n"
+               "    if (check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH))\n"
+               "        return true;\n"
+               f"    // second accepted manager key: {key['name']}\n"
+               f"    return check_v2_signature(path, {size}, \"{digest}\");\n}}\n")
+        text = target.read_text() if target.exists() else ""
+        if text.count(old) != 1:
+            self._mark("second_manager_key", "failed", "is_manager_apk() has changed shape")
+            raise RuntimeError(f"{target}: is_manager_apk() has changed shape - "
+                               f"refusing to guess where the second manager key goes.")
+        target.write_text(text.replace(old, new))
+        self._mark("second_manager_key", "applied", f"{key['name']} ({size}, {digest[:12]})")
 
     # Upstream Linux changed ptrace_notify()'s signature in 5.16 to pass
     # the event message as an explicit argument instead of stashing it in
@@ -7333,6 +7366,7 @@ CONFIG_CIFS_XATTR=y
             self.apply_susfs_patches()
             self.apply_susfs_kernelsu_patch()
             self._fix_selinux_hide_always_true_guards()
+            self._add_second_manager_key()
             self.apply_sukisu_patches()
             self.apply_zram_patches()
             self.apply_task_mmu_fixes()

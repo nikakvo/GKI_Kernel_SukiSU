@@ -37,7 +37,7 @@ REPO_ROOT="$(find_repo_dir)" || {
 
 REPO_DIR="$REPO_ROOT/.github/workflows/scripts"
 MATRIX_FILE="$REPO_DIR/../config/matrix.json"
-WORKSPACE="$HOME/gki-workspace"
+WORKSPACE="${GKI_WORKSPACE:-$HOME/gki-workspace}"
 LOGFILE="$HOME/build-$(date +%Y%m%d-%H%M%S).log"
 
 # ---- CLI args ----

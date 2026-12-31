@@ -163,6 +163,15 @@ ANDROID_KERNEL_MAP = {
 # a hash is valid on exactly one). Branches not listed build from HEAD.
 # android13-5.15 is built, flashed and daily-driven; 6.1 / 6.6 are
 # verified to patch (incl. _recover_susfs_init_c) but not device-tested.
+# Second manager signing key the kernel accepts next to SukiSU's own: the
+# "Uncle Moe" manager (com.uncle.moe). Size and sha256 of the DER certificate
+# (`keytool -exportcert`). Set SECOND_MANAGER_KEY = None to build without it.
+SECOND_MANAGER_KEY = {
+    "name": "Uncle Moe",
+    "size": 1233,
+    "sha256": "2fad2714f6df12c69109ae76848712a65f2ae9b3abc7fccd159f12d4c297b12a",
+}
+
 DEFAULT_KSU_REF = "c8051be35821675e3ccda269f7743a3b840d1144"
 DEFAULT_KSU_VERSION_CODE = 35207
 DEFAULT_SUSFS_PINS = {
