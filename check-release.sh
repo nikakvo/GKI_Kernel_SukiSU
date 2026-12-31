@@ -1059,7 +1059,7 @@ trap cleanup EXIT
 
 # patch_test <susfs ref to take the KernelSU patch from>  -> sets VERDICT, DETAIL
 patch_test() {
-    local ref="$1" out rc failed_files n_failed reversed_files rec left rej older
+    local ref="$1" out rc failed_files n_failed reversed_files rec left rej older backports
     VERDICT="STOP"; DETAIL=""; LAST_FAILED=""
     drop_worktree
     if ! git -C "$SUSFS" show "$ref:$KSU_PATCH_REL" > "$PATCHFILE" 2>/dev/null; then
@@ -1076,11 +1076,18 @@ import sys
 sys.path.insert(0, '.')
 import kernel_builder as kb
 susfs, ref, patch, tree = sys.argv[1:]
+for name in kb.KernelBuilder._apply_ksu_backports(tree, patch):
+    print(f"BACKPORT={name}")
 for name, sha in kb.KernelBuilder._use_older_susfs_sections(susfs, ref, patch, tree, patch):
     print(f"OLDER={name} (from susfs {sha[:8]})")
 PY
 )"
+    backports="$(printf '%s\n' "$older" | sed -n 's/^BACKPORT=//p')"
     older="$(printf '%s\n' "$older" | sed -n 's/^OLDER=//p')"
+    if [ -n "$backports" ]; then
+        info "KernelSU fix added by the pipeline (SukiSU does not have it yet, susfs expects it):"
+        printf '%s\n' "$backports" | sed 's/^/          /'
+    fi
     if [ -n "$older" ]; then
         info "older patch section used, it gives the same file and fits SukiSU:"
         printf '%s\n' "$older" | sed 's/^/          /'

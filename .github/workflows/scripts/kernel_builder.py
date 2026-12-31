@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import tempfile
 import logging
 import re
 import threading
@@ -3563,6 +3564,12 @@ CONFIG_CIFS_XATTR=y
             patch_file = extracted
             src_note = f"KernelSU patch from susfs {ref[:12]}"
             logger.info(f"Using the split-pin KernelSU patch: {extracted.name}")
+        backports = self._apply_ksu_backports(ksu_dir, patch_file)
+        if backports:
+            self._mark("kernelsu_backports", "applied", "; ".join(backports))
+            logger.info(f"KernelSU fixes SukiSU does not have yet: {'; '.join(backports)}")
+        else:
+            self._mark("kernelsu_backports", "skipped", "none needed for this SukiSU + susfs pair")
         older = self._use_older_susfs_sections(
             self.susfs_dir, self.susfs_ksu_patch_ref or "HEAD", patch_file, ksu_dir,
             self.work_dir / "10_enable_susfs_for_ksu.older-sections.patch",
@@ -3633,6 +3640,70 @@ CONFIG_CIFS_XATTR=y
             )
         self._mark("susfs_kernelsu_integration", "applied", src_note)
 
+    # KernelSU fixes that susfs' 10_enable_susfs_for_ksu.patch already builds on
+    # but SukiSU has not merged yet: (name, patch file, file + text that shows
+    # SukiSU has the fix by now).
+    KSU_BACKPORTS = (
+        ("KernelSU #4148 SELinux policy length", "ksu_sepolicy_len_4148.patch",
+         "kernel/selinux/sepolicy.c", "ksu_update_sepolicy_len"),
+    )
+
+    @staticmethod
+    def _patch_rejects(data: bytes, tree):
+        """Hunks of a patch that do not fit tree (dry run); None = unusable patch."""
+        res = subprocess.run(
+            ["patch", "-p1", "--fuzz=3", "--dry-run", "--force", "-d", str(tree)],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        if res.returncode == 0:
+            return 0
+        counts = re.findall(rb"(?m)^(\d+) out of \d+ hunks? (?:FAILED|ignored)", res.stdout)
+        return sum(int(n) for n in counts) if res.returncode == 1 and counts else None
+
+    @classmethod
+    def _apply_ksu_backports(cls, ksu_dir, susfs_patch) -> list:
+        """Adds the KernelSU fixes the susfs KernelSU patch expects to SukiSU.
+
+        A backport is applied only when the susfs sections of its files are
+        rejected without it and fit completely with it (#4148: susfs dda7ee78
+        and newer, all with the same result). A pair that already fits, or a
+        SukiSU that has the fix, builds exactly as before. A backport that no
+        longer fits SukiSU leaves the tree alone: the susfs patch is then
+        rejected and the build stops there. Returns the names."""
+        ksu_dir = Path(ksu_dir)
+        sections = {}
+        for section in re.split(rb"(?m)^(?=diff --git )", Path(susfs_patch).read_bytes()):
+            m = re.match(rb"diff --git a/\S+ b/(\S+)\n", section)
+            if m:
+                sections[m.group(1).decode()] = section
+        applied = []
+        for name, patch_name, probe_file, probe_text in cls.KSU_BACKPORTS:
+            probe = ksu_dir / probe_file
+            if not probe.is_file() or probe_text in probe.read_text(errors="surrogateescape"):
+                continue
+            data = (Path(__file__).parent / "patches" / patch_name).read_bytes()
+            files = [f.decode() for f in re.findall(rb"(?m)^diff --git a/\S+ b/(\S+)$", data)]
+            if not all((ksu_dir / f).is_file() for f in files):
+                continue
+            wanted = b"".join(sections[f] for f in files if f in sections)
+            if not wanted or cls._patch_rejects(wanted, ksu_dir) == 0:
+                continue
+            with tempfile.TemporaryDirectory() as tmp:
+                for f in files:
+                    (Path(tmp) / f).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ksu_dir / f, Path(tmp) / f)
+                # No fuzz: a backport must fit exactly or not be used at all.
+                res = subprocess.run(
+                    ["patch", "-p1", "--fuzz=0", "--force", "--no-backup-if-mismatch", "-d", tmp],
+                    input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                )
+                if res.returncode != 0 or cls._patch_rejects(wanted, tmp) != 0:
+                    continue
+                for f in files:
+                    shutil.copy2(Path(tmp) / f, ksu_dir / f)
+            applied.append(name)
+        return applied
+
     @classmethod
     def _use_older_susfs_sections(cls, susfs_dir, ref, patch_file, ksu_dir, out_file, max_commits=12) -> list:
         # A susfs "Sync with upstream" often re-bases 10_enable_susfs_for_ksu.patch
@@ -3663,14 +3734,7 @@ CONFIG_CIFS_XATTR=y
             return m.group(1) if m and m.group(1).strip(b"0") else None
 
         def rejected(section):
-            res = subprocess.run(
-                ["patch", "-p1", "--fuzz=3", "--dry-run", "--force", "-d", str(ksu_dir)],
-                input=section, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            )
-            if res.returncode == 0:
-                return 0
-            counts = re.findall(rb"(?m)^(\d+) out of \d+ hunks? (?:FAILED|ignored)", res.stdout)
-            return sum(int(n) for n in counts) if res.returncode == 1 and counts else None
+            return cls._patch_rejects(section, ksu_dir)
 
         def lines(section, tags):
             body = section.partition(b"\n@@ ")[2].split(b"\n")[1:]

@@ -26,6 +26,7 @@ DISPLAY_NAMES = {
     "ntsync": "NTSync",
     "susfs": "SUSFS",
     "susfs_kernelsu_integration": "SUSFS<->KSU Integration",
+    "kernelsu_backports": "KernelSU Fixes (backports)",
     "sukisu_hide_stuff": "SukiSU Hide Stuff",
     "zram_lz4kd": "ZRAM (LZ4KD)",
     "task_mmu_fixes": "task_mmu.c Fixes",

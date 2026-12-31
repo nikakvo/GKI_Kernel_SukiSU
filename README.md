@@ -47,6 +47,7 @@ Download the latest build from **[Releases](https://github.com/nikakvo/GKI_Kerne
 | **[Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)** | Real Linux containers (PID/IPC/mount/user namespaces, macvlan, pids cgroup), kABI-safe |
 | **NTSync** | `/dev/ntsync` for Wine/Winlator |
 | **[Baseband-guard](https://github.com/vc-teahouse/Baseband-guard)** | Blocks unauthorised writes to modem/baseband partitions |
+| **KernelSU fixes** | Fixes from KernelSU that SUSFS already builds on but SukiSU has not merged yet (now: SELinux policy length, #4148); left out once SukiSU has them |
 | **Ptrace leak fix, Unicode fix** | Upstream backports (ptrace race, UTF-8 normalisation bypass) |
 | **USB CD-ROM without the 2.36 GB cap** | The USB mass-storage gadget shows CD-ROM images (ISOs) at their full size, so DVD-sized Live and installer ISOs boot as CD-ROM from the phone (e.g. with DriveDroid-style apps) |
 | **USB mass-storage forced eject** | Backport of the upstream `lun.N/forced_eject` attribute (Linux 6.0): an app can eject the hosted image even while the PC keeps the drive locked, without resetting the USB connection |
